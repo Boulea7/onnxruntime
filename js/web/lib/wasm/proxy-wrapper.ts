@@ -4,6 +4,7 @@
 import { env, InferenceSession } from 'onnxruntime-common';
 
 import {
+  MessageInitWasmOptions,
   OrtWasmMessage,
   SerializableInternalBuffer,
   SerializableSessionMetadata,
@@ -17,6 +18,7 @@ import {
   inferWasmPathPrefixFromScriptSrc,
   isEsmImportMetaUrlHardcodedAsFileUri,
 } from './wasm-utils-import';
+import { loadFile } from './wasm-utils-load-file';
 
 const isProxy = (): boolean => !!env.wasm.proxy && typeof document !== 'undefined';
 let proxyWorker: Worker | undefined;
@@ -95,57 +97,87 @@ export const initializeWebAssemblyAndOrtRuntime = async (): Promise<void> => {
     return new Promise<void>((resolve, reject) => {
       proxyWorker?.terminate();
 
-      void importProxyWorker().then(([objectUrl, worker]) => {
-        try {
-          proxyWorker = worker;
-          proxyWorker.onerror = (ev: ErrorEvent) => reject(ev);
-          proxyWorker.onmessage = onProxyWorkerMessage;
-          initWasmCallbacks = [resolve, reject];
-          const message: OrtWasmMessage = { type: 'init-wasm', in: env };
+      void importProxyWorker().then(
+        ([objectUrl, worker]) => {
+          try {
+            proxyWorker = worker;
+            proxyWorker.onerror = (ev: ErrorEvent) => reject(ev);
+            proxyWorker.onmessage = onProxyWorkerMessage;
+            initWasmCallbacks = [resolve, reject];
+            const message: OrtWasmMessage = { type: 'init-wasm', in: env };
 
-          // if the proxy worker is loaded from a blob URL, we need to make sure the path information is not lost.
-          //
-          // when `env.wasm.wasmPaths` is not set, we need to pass the path information to the worker.
-          //
-          if (!BUILD_DEFS.ENABLE_BUNDLE_WASM_JS && !message.in!.wasm.wasmPaths && objectUrl) {
-            // for a build not bundled the wasm JS, we need to pass the path prefix to the worker.
-            // the path prefix will be used to resolve the path to both the wasm JS and the wasm file.
-            const inferredWasmPathPrefix = inferWasmPathPrefixFromScriptSrc();
-            if (inferredWasmPathPrefix) {
-              message.in!.wasm.wasmPaths = inferredWasmPathPrefix;
-            }
-          }
-
-          if (
-            BUILD_DEFS.IS_ESM &&
-            BUILD_DEFS.ENABLE_BUNDLE_WASM_JS &&
-            !message.in!.wasm.wasmPaths &&
-            (objectUrl || isEsmImportMetaUrlHardcodedAsFileUri)
-          ) {
-            // for a build bundled the wasm JS, if either of the following conditions is met:
-            // - the proxy worker is loaded from a blob URL
-            // - `import.meta.url` is a file URL, it means it is overwritten by the bundler.
+            // if the proxy worker is loaded from a blob URL, we need to make sure the path information is not lost.
             //
-            // in either case, the path information is lost, we need to pass the path of the .wasm file to the worker.
-            // we need to use the bundler preferred URL format:
-            // new URL('filename', import.meta.url)
-            // so that the bundler can handle the file using corresponding loaders.
-            message.in!.wasm.wasmPaths = {
-              wasm: !BUILD_DEFS.DISABLE_JSEP
-                ? new URL('ort-wasm-simd-threaded.jsep.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href
-                : BUILD_DEFS.ENABLE_JSPI
-                  ? new URL('ort-wasm-simd-threaded.jspi.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href
-                  : !BUILD_DEFS.DISABLE_WEBGPU
-                    ? new URL('ort-wasm-simd-threaded.asyncify.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href
-                    : new URL('ort-wasm-simd-threaded.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href,
-            };
+            // when `env.wasm.wasmPaths` is not set, we need to pass the path information to the worker.
+            //
+            if (!BUILD_DEFS.ENABLE_BUNDLE_WASM_JS && !env.wasm.wasmPaths && objectUrl) {
+              // for a build not bundled the wasm JS, we need to pass the path prefix to the worker.
+              // the path prefix will be used to resolve the path to both the wasm JS and the wasm file.
+              const inferredWasmPathPrefix = inferWasmPathPrefixFromScriptSrc();
+              if (inferredWasmPathPrefix) {
+                message.in = {
+                  ...env,
+                  wasm: { ...env.wasm, wasmPaths: inferredWasmPathPrefix },
+                };
+              }
+            }
+
+            if (
+              BUILD_DEFS.IS_ESM &&
+              BUILD_DEFS.ENABLE_BUNDLE_WASM_JS &&
+              !env.wasm.wasmPaths &&
+              (objectUrl || isEsmImportMetaUrlHardcodedAsFileUri)
+            ) {
+              // for a build bundled the wasm JS, if either of the following conditions is met:
+              // - the proxy worker is loaded from a blob URL
+              // - `import.meta.url` is a file URL, it means it is overwritten by the bundler.
+              //
+              // in either case, the path information is lost, we need to pass the path of the .wasm file(s) to the
+              // worker. we need to use the bundler preferred URL format:
+              // new URL('filename', import.meta.url)
+              // so that the bundler can handle the file using corresponding loaders.
+              // Pass rebased URLs separately from `env.wasm.wasmPaths` so automatic JSPI-to-Asyncify fallback remains
+              // enabled in the worker and can switch both loader and binary together on retry.
+              const rebasedWasmUrls: MessageInitWasmOptions['rebasedWasmUrls'] = !BUILD_DEFS.DISABLE_JSEP
+                ? { fallback: new URL('ort-wasm-simd-threaded.jsep.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href }
+                : BUILD_DEFS.ENABLE_JSPI && BUILD_DEFS.ENABLE_JSPI_FALLBACK
+                  ? {
+                      jspi: new URL('ort-wasm-simd-threaded.jspi.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href,
+                      fallback: new URL('ort-wasm-simd-threaded.asyncify.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href,
+                    }
+                  : BUILD_DEFS.ENABLE_JSPI
+                    ? {
+                        jspi: new URL('ort-wasm-simd-threaded.jspi.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href,
+                        fallback: new URL('ort-wasm-simd-threaded.jspi.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href,
+                      }
+                    : !BUILD_DEFS.DISABLE_WEBGPU
+                      ? {
+                          fallback: BUILD_DEFS.ENABLE_ASYNCIFY_FULL
+                            ? new URL('ort-wasm-simd-threaded-full.asyncify.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href
+                            : new URL('ort-wasm-simd-threaded.asyncify.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href,
+                        }
+                      : { fallback: new URL('ort-wasm-simd-threaded.wasm', BUILD_DEFS.ESM_IMPORT_META_URL).href };
+              message.in = { env: message.in as typeof env, rebasedWasmUrls };
+            }
+            proxyWorker.postMessage(message);
+            temporaryObjectUrl = objectUrl;
+          } catch (e) {
+            initializing = false;
+            aborted = true;
+            proxyWorker?.terminate();
+            proxyWorker = undefined;
+            if (objectUrl) {
+              URL.revokeObjectURL(objectUrl);
+            }
+            reject(e);
           }
-          proxyWorker.postMessage(message);
-          temporaryObjectUrl = objectUrl;
-        } catch (e) {
+        },
+        (e) => {
+          initializing = false;
+          aborted = true;
           reject(e);
-        }
-      }, reject);
+        },
+      );
     });
   } else {
     try {
@@ -224,6 +256,21 @@ export const releaseSession = async (sessionId: number): Promise<void> => {
   }
 };
 
+export const createLoraAdapter = async (pathOrBuffer: string | Uint8Array): Promise<number> => {
+  if (!BUILD_DEFS.DISABLE_WASM_PROXY && isProxy()) {
+    throw new Error('LoRA adapter is not supported for proxy.');
+  }
+  const adapterData = typeof pathOrBuffer === 'string' ? await loadFile(pathOrBuffer) : pathOrBuffer;
+  return core.createLoraAdapter(adapterData);
+};
+
+export const releaseLoraAdapter = async (adapterId: number): Promise<void> => {
+  if (!BUILD_DEFS.DISABLE_WASM_PROXY && isProxy()) {
+    throw new Error('LoRA adapter is not supported for proxy.');
+  }
+  core.releaseLoraAdapter(adapterId);
+};
+
 export const run = async (
   sessionId: number,
   inputIndices: number[],
@@ -231,8 +278,12 @@ export const run = async (
   outputIndices: number[],
   outputs: Array<TensorMetadata | null>,
   options: InferenceSession.RunOptions,
+  loraAdapterIds: readonly number[],
 ): Promise<TensorMetadata[]> => {
   if (!BUILD_DEFS.DISABLE_WASM_PROXY && isProxy()) {
+    if (loraAdapterIds.length > 0) {
+      throw new Error('LoRA adapter is not supported for proxy.');
+    }
     // check inputs location
     if (inputs.some((t) => t[3] !== 'cpu')) {
       throw new Error('input tensor on GPU is not supported for proxy.');
@@ -252,7 +303,7 @@ export const run = async (
       proxyWorker!.postMessage(message, core.extractTransferableBuffers(serializableInputs));
     });
   } else {
-    return core.run(sessionId, inputIndices, inputs, outputIndices, outputs, options);
+    return core.run(sessionId, inputIndices, inputs, outputIndices, outputs, options, loraAdapterIds);
   }
 };
 

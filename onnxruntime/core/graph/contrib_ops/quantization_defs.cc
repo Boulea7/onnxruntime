@@ -225,6 +225,29 @@ ONNX_MS_OPERATOR_SET_SCHEMA(DequantizeLinear, 1,
                                   updateOutputShape(ctx, 0, input_shape);
                                 }));
 
+static const char* QuantizeDequantizeLinear_ver1_doc = R"DOC(
+Computes DequantizeLinear(QuantizeLinear(x, y_scale, y_zero_point), y_scale, y_zero_point) with per-tensor
+quantization parameters: y = (saturate(round(x / y_scale) + y_zero_point) - y_zero_point) * y_scale, where round is
+round half to even and saturate clamps to the range of the zero point type. The quantized tensor is not materialized.
+The CPU EP graph optimizer creates this operator from a QuantizeLinear whose output reaches only DequantizeLinear
+nodes with the same scale and zero point, directly or through data-movement ops such as Transpose or Reshape.)DOC";
+
+ONNX_MS_OPERATOR_SET_SCHEMA(
+    QuantizeDequantizeLinear, 1,
+    OpSchema()
+        .Input(0, "x", "N-D full precision input tensor.", "T1")
+        .Input(1, "y_scale", "Scalar quantization scale.", "T1")
+        .Input(2, "y_zero_point", "Scalar quantization zero point. Its type is the quantized type.", "T2")
+        .Output(0, "y", "N-D full precision output tensor with the same shape as 'x'.", "T1")
+        .TypeConstraint("T1", {"tensor(float)"}, "Constrain 'x', 'y_scale' and 'y' to float tensors.")
+        .TypeConstraint("T2", {"tensor(int16)", "tensor(uint16)"},
+                        "Constrain 'y_zero_point' to 16-bit integer tensors.")
+        .SetDoc(QuantizeDequantizeLinear_ver1_doc)
+        .TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
+          propagateElemTypeFromInputToOutput(ctx, 0, 0);
+          propagateShapeFromInputToOutput(ctx, 0, 0);
+        }));
+
 static const char* QuantizeBFP_ver1_doc = R"DOC(
 The BFP quantization operator. It consumes a full precision tensor and computes an BFP tensor.
 More documentation on the BFP format can be found in this paper: https://www.microsoft.com/en-us/research/publication/pushing-the-limits-of-narrow-precision-inferencing-at-cloud-scale-with-microsoft-floating-point/)DOC";
@@ -365,15 +388,19 @@ C (int32) = (A - A_zero_point) * (B - B_zero_point)
           c_type->mutable_tensor_type()->set_elem_type(ONNX_NAMESPACE::TensorProto::INT32);
 
           auto a_type = ctx.getInputType(0);
-          auto b_type = ctx.getInputType(3);
+          auto b_type = ctx.getInputType(2);
           if (nullptr == a_type || nullptr == b_type ||
               a_type->value_case() != ONNX_NAMESPACE::TypeProto::kTensorType ||
               b_type->value_case() != ONNX_NAMESPACE::TypeProto::kTensorType) {
             fail_type_inference("inputs are expected to have tensor type.");
           }
 
-          ValidateTypeAndShapeForScaleAndZP(ctx, 1, a_type->tensor_type().elem_type(), QuantParamTensorType::Scalar);
-          ValidateTypeAndShapeForScaleAndZP(ctx, 3, b_type->tensor_type().elem_type(), QuantParamTensorType::Scalar);
+          if (ctx.getNumInputs() > 1 && ctx.getInputType(1) != nullptr) {
+            ValidateTypeAndShapeForScaleAndZP(ctx, 1, a_type->tensor_type().elem_type(), QuantParamTensorType::Scalar);
+          }
+          if (ctx.getNumInputs() > 3 && ctx.getInputType(3) != nullptr) {
+            ValidateTypeAndShapeForScaleAndZP(ctx, 3, b_type->tensor_type().elem_type(), QuantParamTensorType::Scalar);
+          }
 
           if (hasInputShape(ctx, 0) && hasInputShape(ctx, 2)) {
             bidirectionalBroadcastShapeInference(ctx.getInputType(0)->tensor_type().shape(),
@@ -1011,6 +1038,8 @@ QEmbedLayerNormalization is the quantized fusion of embedding layer in BERT mode
 The embedding layer takes input_ids (word IDs) and segment_ids (sentence IDs) to look up word_embedding, position_embedding,
 and segment_emedding; the embeddings are added then applied layer normalization using gamma and beta tensors. The input_ids
 and segment_ids remain int32. All embeddings, gamma, and beta tensors are converted to int8/uint8. The last input mask is optional.
+segment_ids, segment_embedding, segment_embedding_scale, and segment_embedding_zero_point must either all be provided or all
+be omitted.
 If mask is provided, mask index (that is position of first 0 in mask, or number of words will be calculated.)DOC";
 
 ONNX_MS_OPERATOR_SET_SCHEMA(
@@ -1021,21 +1050,21 @@ ONNX_MS_OPERATOR_SET_SCHEMA(
         .Attr("epsilon", "The epsilon value to use to avoid division by zero.", AttributeProto::FLOAT,
               kDefaultEmbedLayerNormEpsilon)
         .Input(0, "input_ids", "2D words IDs with shape (batch_size, sequence_length)", "T1")
-        .Input(1, "segment_ids", "2D segment IDs with shape (batch_size, sequence_length)", "T1", OpSchema::Optional)
+        .Input(1, "segment_ids", "2D segment IDs with shape (batch_size, sequence_length). Part of the all-or-none segment input group.", "T1", OpSchema::Optional)
         .Input(2, "word_embedding_quant", "2D with shape (,hidden_size)", "T2")
         .Input(3, "position_embedding_quant", "2D with shape (, hidden_size)", "T2")
-        .Input(4, "segment_embedding", "2D with shape (, hidden_size)", "T2", OpSchema::Optional)
+        .Input(4, "segment_embedding", "2D with shape (, hidden_size). Part of the all-or-none segment input group.", "T2", OpSchema::Optional)
         .Input(5, "gamma_quant", "1D gamma tensor for layer normalization with shape (hidden_size)", "T2")
         .Input(6, "beta_quant", "1D beta tensor for layer normalization  with shape (hidden_size)", "T2")
         .Input(7, "mask", "Mask", "T1", OpSchema::Optional)
         .Input(8, "word_embedding_scale", "Scale for word embeddings", "T")
         .Input(9, "position_embedding_scale", "Scale for position embeddings", "T")
-        .Input(10, "segment_embedding_scale", "Scale for segment embeddings", "T", OpSchema::Optional)
+        .Input(10, "segment_embedding_scale", "Scale for segment embeddings. Part of the all-or-none segment input group.", "T", OpSchema::Optional)
         .Input(11, "gamma_scale", "Scale for 1D gamma tensor", "T")
         .Input(12, "beta_scale", "Scale for 1D beta tensor", "T")
         .Input(13, "word_embedding_zero_point", "Zero point for word embeddings", "T2")
         .Input(14, "position_embedding_zero_point", "Zero point for position embeddings", "T2")
-        .Input(15, "segment_embedding_zero_point", "Zero Point for segment embeddings", "T2", OpSchema::Optional)
+        .Input(15, "segment_embedding_zero_point", "Zero Point for segment embeddings. Part of the all-or-none segment input group.", "T2", OpSchema::Optional)
         .Input(16, "gamma_zero_point", "Zero Point for 1D gamma tensor", "T2")
         .Input(17, "beta_zero_point", "Zero Point for 1D beta tensor", "T2")
         .Output(0, "layernorm_out", "LayerNorm Output", "T")
@@ -1043,7 +1072,18 @@ ONNX_MS_OPERATOR_SET_SCHEMA(
         .TypeConstraint("T1", {"tensor(int32)"}, "Constrain mask index to integer types")
         .TypeConstraint("T2", {"tensor(int8)", "tensor(uint8)"}, "Constrain input and output types to int8 tensors.")
         .TypeConstraint("T", {"tensor(float)"}, "Constrain input and output types to float32 tensors.")
-        .TypeAndShapeInferenceFunction(EmbedLayerNormalizationShapeInference));
+        .TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
+          const bool has_segment_ids = ctx.getInputType(1) != nullptr;
+          if (has_segment_ids != (ctx.getInputType(4) != nullptr) ||
+              has_segment_ids != (ctx.getInputType(10) != nullptr) ||
+              has_segment_ids != (ctx.getInputType(15) != nullptr)) {
+            fail_type_inference(
+                "segment_ids, segment_embedding, segment_embedding_scale, and segment_embedding_zero_point "
+                "must either all be provided or all be omitted");
+          }
+
+          EmbedLayerNormalizationShapeInference(ctx);
+        }));
 
 ONNX_MS_OPERATOR_SET_SCHEMA(
     QuantizeWithOrder, 1,

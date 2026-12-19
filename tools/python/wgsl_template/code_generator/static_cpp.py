@@ -89,6 +89,8 @@ class StaticCodeGenerator:
         if len(arg.code) == 1:
             seg = arg.code[0]
             if arg.type == "string" and seg.type == "expression":
+                if seg.content.startswith("__loop_"):
+                    return f'absl::StrCat("(", {seg.content}, ")")'
                 return f"wgsl_detail::pass_as_string({seg.content})"
             if arg.type != "expression" and seg.type == "code":
                 return self._render_string(seg.content)
@@ -100,6 +102,8 @@ class StaticCodeGenerator:
             for seg in arg.code:
                 if seg.type == "code":
                     rendered.append(self._render_string(seg.content))
+                elif seg.type == "expression" and seg.content.startswith("__loop_"):
+                    rendered.append(f'"(", {seg.content}, ")"')
                 else:
                     rendered.append(seg.content)
             return f"absl::StrCat({', '.join(rendered)})"
@@ -126,10 +130,10 @@ class StaticCodeGenerator:
         return f"__param_{name}"
 
     def variable(self, name: str) -> str:
-        return f"__var_{name}"
+        return f"(*__var_{name})"
 
     def property(self, obj: str, property_name: str) -> str:
-        return f"__var_{obj}.{property_name}"
+        return f"__var_{obj}->{property_name}"
 
     def function(self, name: str, args: list[CodeSegmentArg]) -> str:
         rendered = ", ".join(self._render_arg(a) for a in args)
@@ -137,7 +141,7 @@ class StaticCodeGenerator:
 
     def method(self, obj: str, method_name: str, args: list[CodeSegmentArg]) -> str:
         rendered = ", ".join(self._render_arg(a) for a in args)
-        return f"__var_{obj}.{method_name}({rendered})"
+        return f"__var_{obj}->{method_name}({rendered})"
 
     # ------------------------------------------------------------------
     # Read-only access to the string table (used by build() to emit
@@ -276,17 +280,17 @@ class StaticCodeGenerator:
             "// Helper templates\n"
             "\n"
             "namespace wgsl_detail {\n"
-            "template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>\n"
+            "template <typename T>\n"
             "std::string pass_as_string(T&& v) {\n"
-            "  return std::to_string(std::forward<T>(v));\n"
+            "  if constexpr (std::is_integral_v<std::remove_reference_t<T>>) {\n"
+            "    return std::to_string(std::forward<T>(v));\n"
+            "  } else {\n"
+            "    return std::string(std::forward<T>(v));\n"
+            "  }\n"
             "}\n"
             "template <typename...>\n"
             "std::string_view pass_as_string(std::string_view sv) {\n"
             "  return sv;\n"
-            "}\n"
-            "template <typename T>\n"
-            "std::string pass_as_string(T&& v) {\n"
-            "  return std::forward<T>(v);\n"
             "}\n"
             "}  // namespace wgsl_detail\n"
         )
@@ -343,7 +347,7 @@ class StaticCodeGenerator:
         if gr.variables:
             out.append("  // Extract variables")
             for var_name in gr.variables:
-                out.append(f"  auto& {self.variable(var_name)} = *params.var_{var_name};")
+                out.append(f"  auto* __var_{var_name} = params.var_{var_name};")
             out.append("")
 
         out.append(gr.code)

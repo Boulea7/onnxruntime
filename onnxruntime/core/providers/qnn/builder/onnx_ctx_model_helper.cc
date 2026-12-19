@@ -14,6 +14,20 @@
 
 namespace onnxruntime {
 namespace qnn {
+namespace {
+
+Status ConvertAndReleaseCallbackStatus(OrtStatus* status) {
+  Ort::Status callback_status{status};
+  if (callback_status.IsOK()) {
+    return Status::OK();
+  }
+
+  return Status(common::StatusCategory::ONNXRUNTIME,
+                static_cast<int>(callback_status.GetErrorCode()),
+                callback_status.GetErrorMessage());
+}
+
+}  // namespace
 
 bool GraphHasEpContextNode(const onnxruntime::GraphViewer& graph_viewer) {
   // It's an Onnx model with Qnn context cache binary if it has a node with EPContext type
@@ -86,12 +100,14 @@ Status GetEpContextFromMainNode(const onnxruntime::Node& main_context_node,
                                 const onnxruntime::PathString& ctx_onnx_model_path,
                                 QnnBackendManager* qnn_backend_manager,
                                 QnnModelLookupTable& qnn_models,
-                                int64_t max_spill_fill_size) {
+                                int64_t max_spill_fill_size,
+                                const EpContextDataCallbacks& callbacks) {
   ORT_RETURN_IF_NOT(EPCONTEXT_OP == main_context_node.OpType(), "Should only filter in the EPContext node.");
   NodeAttrHelper node_helper(main_context_node);
   bool is_embed_mode = node_helper.Get(EMBED_MODE, true);
   if (is_embed_mode) {
-    const std::string& context_binary = node_helper.Get(EP_CACHE_CONTEXT, "");
+    static const std::string empty_context_binary;
+    const std::string& context_binary = node_helper.Get(EP_CACHE_CONTEXT, empty_context_binary);
     return qnn_backend_manager->LoadCachedQnnContextFromBuffer(const_cast<char*>(context_binary.c_str()),
                                                                static_cast<uint64_t>(context_binary.length()),
                                                                "",
@@ -104,17 +120,48 @@ Status GetEpContextFromMainNode(const onnxruntime::Node& main_context_node,
   std::string external_qnn_ctx_binary_file_name = node_helper.Get(EP_CACHE_CONTEXT, "");
   ORT_RETURN_IF(external_qnn_ctx_binary_file_name.empty(), "The file path in ep_cache_context should not be empty.");
 
+  if (callbacks.read_func != nullptr) {
+    Ort::AllocatorWithDefaultOptions allocator;
+    void* context_buffer = nullptr;
+    size_t context_buffer_size = 0;
+    OrtStatus* callback_status = callbacks.read_func(callbacks.read_state,
+                                                     external_qnn_ctx_binary_file_name.c_str(),
+                                                     allocator,
+                                                     &context_buffer,
+                                                     &context_buffer_size);
+    std::unique_ptr<void, Ort::detail::AllocatedFree> context_buffer_guard{
+        context_buffer, Ort::detail::AllocatedFree{allocator}};
+    ORT_RETURN_IF_ERROR(ConvertAndReleaseCallbackStatus(callback_status));
+    if (context_buffer_size == 0) {
+      return ORT_MAKE_STATUS(ONNXRUNTIME, INVALID_ARGUMENT,
+                             "QNN EPContext read callback returned an empty payload.");
+    }
+    ORT_RETURN_IF(context_buffer == nullptr && context_buffer_size != 0,
+                  "EPContext read callback returned a null buffer for non-empty QNN context data.");
+    return qnn_backend_manager->LoadCachedQnnContextFromBuffer(static_cast<char*>(context_buffer),
+                                                               static_cast<uint64_t>(context_buffer_size),
+                                                               "",
+                                                               main_context_node.Name(),
+                                                               qnn_models,
+                                                               max_spill_fill_size);
+  }
+
   // Validate that the cache path does not escape the model directory.
   // Rejects absolute paths, ".." traversal, and symlink-based escapes.
+  constexpr const char* path_resolution_guidance =
+      ". If session.model_external_initializers_file_folder_path is set, set ep.context_file_path to the "
+      "EPContext model path so relative ep_cache_context paths are resolved from the EPContext model directory.";
   auto validate_status = ::onnxruntime::utils::ValidateExternalDataPath(
       std::filesystem::path(ctx_onnx_model_path), std::filesystem::path(external_qnn_ctx_binary_file_name));
   if (!validate_status.IsOK()) {
-    return ORT_MAKE_STATUS(ONNXRUNTIME, INVALID_GRAPH, validate_status.ErrorMessage());
+    return ORT_MAKE_STATUS(ONNXRUNTIME, INVALID_GRAPH, validate_status.ErrorMessage(), path_resolution_guidance);
   }
 
   std::filesystem::path context_binary_path = folder_path / external_qnn_ctx_binary_file_name;
   if (!std::filesystem::is_regular_file(context_binary_path)) {
-    return ORT_MAKE_STATUS(ONNXRUNTIME, INVALID_GRAPH, "The file path in ep_cache_context does not exist or is not accessible.");
+    return ORT_MAKE_STATUS(
+        ONNXRUNTIME, INVALID_GRAPH, "The external EP context file '", context_binary_path.string(),
+        "' does not exist or is not accessible", path_resolution_guidance);
   }
 
   std::string context_binary_path_str = context_binary_path.string();
@@ -184,10 +231,11 @@ Status LoadQnnCtxFromOnnxGraph(const onnxruntime::GraphViewer& graph_viewer,
                                QnnBackendManager* qnn_backend_manager,
                                QnnModelLookupTable& qnn_models,
                                const logging::Logger& logger,
-                               int64_t max_spill_fill_size) {
+                               int64_t max_spill_fill_size,
+                               const EpContextDataCallbacks& callbacks) {
   ORT_RETURN_IF(graph_viewer.NumberOfNodes() != 1, "One filtered graph should has only one EPContext node!");
   Status status = GetEpContextFromMainNode(*graph_viewer.Nodes().begin(), ctx_onnx_model_path, qnn_backend_manager,
-                                           qnn_models, max_spill_fill_size);
+                                           qnn_models, max_spill_fill_size, callbacks);
 
   // This is the protocol with customer that status with INVALID_GRAPH will be generated if failed to load context model
   if (!status.IsOK()) {
@@ -209,7 +257,8 @@ Status CreateEPContextNodes(Model* model,
                             uint64_t max_spill_fill_buffer_size,
                             const logging::Logger& logger,
                             bool share_ep_contexts,
-                            bool stop_share_ep_contexts) {
+                            bool stop_share_ep_contexts,
+                            const EpContextDataCallbacks& callbacks) {
   auto& graph = model->MainGraph();
 
   using namespace ONNX_NAMESPACE;
@@ -275,12 +324,19 @@ Status CreateEPContextNodes(Model* model,
         // Write the ctx.bin file for the case: 1. no share_ep_context enabled, write for every session
         // 2. share_ep_context enabled, only write for the last session which has stop_share_ep_contexts enabled
         if (!share_ep_contexts || (share_ep_contexts && stop_share_ep_contexts)) {
-          std::ofstream of_stream(context_bin_path.c_str(), std::ofstream::binary);
-          if (!of_stream) {
-            LOGS(logger, ERROR) << "Failed to open create context file.";
-            return ORT_MAKE_STATUS(ONNXRUNTIME, FAIL, "Failed to open context cache file.");
+          if (callbacks.write_func != nullptr) {
+            ORT_RETURN_IF_ERROR(ConvertAndReleaseCallbackStatus(callbacks.write_func(callbacks.write_state,
+                                                                                     context_cache_name.c_str(),
+                                                                                     buffer,
+                                                                                     SafeInt<size_t>(buffer_size))));
+          } else {
+            std::ofstream of_stream(context_bin_path.c_str(), std::ofstream::binary);
+            if (!of_stream) {
+              LOGS(logger, ERROR) << "Failed to open create context file.";
+              return ORT_MAKE_STATUS(ONNXRUNTIME, FAIL, "Failed to open context cache file.");
+            }
+            of_stream.write(reinterpret_cast<char*>(buffer), buffer_size);
           }
-          of_stream.write(reinterpret_cast<char*>(buffer), buffer_size);
         }
 
         ep_node.AddAttribute(EP_CACHE_CONTEXT, context_cache_name);

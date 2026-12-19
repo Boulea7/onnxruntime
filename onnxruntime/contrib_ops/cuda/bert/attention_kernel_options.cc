@@ -135,6 +135,14 @@ void AttentionKernelDebugInfo::Print(const char* operator_name,
                                      const std::string& node_name,
                                      bool is_float16,
                                      bool is_bfloat16) const {
+  Print(operator_name, node_name, is_float16, is_bfloat16, false);
+}
+
+void AttentionKernelDebugInfo::Print(const char* operator_name,
+                                     const std::string& node_name,
+                                     bool is_float16,
+                                     bool is_bfloat16,
+                                     bool use_int8_paged_prefill) const {
   std::stringstream sstream;
   sstream << "Operator=" << operator_name;
 
@@ -151,10 +159,12 @@ void AttentionKernelDebugInfo::Print(const char* operator_name,
   }
 
   sstream << " SdpaKernel=";
-  if (use_xqa.has_value() && use_xqa.value()) {
+  if (use_latent_attention.has_value() && use_latent_attention.value()) {
+    sstream << "LATENT_ATTENTION";
+  } else if (use_xqa.has_value() && use_xqa.value()) {
     sstream << "XQA";
   } else if (use_flash_attention.has_value() && use_flash_attention.value()) {
-    sstream << "FLASH_ATTENTION";
+    sstream << (use_int8_paged_prefill ? "FLASH_ATTENTION_PAGED_INT8" : "FLASH_ATTENTION");
 #if USE_LEAN_ATTENTION
   } else if (use_lean_attention.has_value() && use_lean_attention.value()) {
     sstream << "LEAN_ATTENTION";
@@ -173,6 +183,19 @@ void AttentionKernelDebugInfo::Print(const char* operator_name,
     sstream << "DECODER_ATTENTION";
   } else {
     sstream << "MATH";
+  }
+
+  if (num_splits.has_value()) {
+    sstream << " NumSplits=" << num_splits.value();
+  }
+  if (gqa_group_size.has_value()) {
+    sstream << " GqaGroupSize=" << gqa_group_size.value();
+  }
+  if (effective_kv_length_bound.has_value()) {
+    sstream << " EffectiveKvLengthBound=" << effective_kv_length_bound.value();
+  }
+  if (xqa_page_table_expanded.has_value()) {
+    sstream << " XqaPageTable=" << (xqa_page_table_expanded.value() ? "expanded" : "native");
   }
 
   // Output text in Cyan color to make it easier to spot.

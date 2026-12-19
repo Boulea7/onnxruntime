@@ -60,6 +60,17 @@
 #include <vector>
 
 namespace onnxruntime {
+namespace qnn {
+
+struct EpContextDataCallbacks {
+  OrtReadNamedBufferFunc read_func = nullptr;
+  void* read_state = nullptr;
+  OrtWriteNamedBufferFunc write_func = nullptr;
+  void* write_state = nullptr;
+};
+
+}  // namespace qnn
+
 #if BUILD_QNN_EP_STATIC_LIB
 using Node_EdgeEnd = Node::EdgeEnd;
 #endif
@@ -150,7 +161,10 @@ class NodeAttrHelper {
   int64_t Get(const std::string& key, int64_t def_val) const;
   std::vector<int64_t> Get(const std::string& key, const std::vector<int64_t>& def_val) const;
 
+  // Lvalue defaults may be returned by reference; temporary and literal defaults return owned strings.
   const std::string& Get(const std::string& key, const std::string& def_val) const;
+  std::string Get(const std::string& key, std::string&& def_val) const;
+  std::string Get(const std::string& key, const char* def_val) const;
   std::vector<std::string> Get(const std::string& key, const std::vector<std::string>& def_val) const;
 
   // Convert the i() or ints() of the attribute from int64_t to int32_t

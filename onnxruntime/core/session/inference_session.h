@@ -120,22 +120,24 @@ struct ModelMetadata {
  *  process the output here...
  */
 
+// Metadata about a model input or output def, used to validate the feeds/fetches passed to Run().
+struct InputOutputDefMetaData {
+  InputOutputDefMetaData(const NodeArg* node_arg0, MLDataType ml_data_type0, TensorShape&& tensor_shape0)
+      : node_arg(node_arg0), ml_data_type(ml_data_type0), tensor_shape(std::move(tensor_shape0)) {
+  }
+
+  InputOutputDefMetaData(const NodeArg* node_arg0, MLDataType ml_data_type0)
+      : node_arg(node_arg0), ml_data_type(ml_data_type0) {
+  }
+
+  gsl::not_null<const NodeArg*> node_arg;
+  MLDataType ml_data_type;
+  std::optional<TensorShape> tensor_shape;  // not applicable if the input is non-tensor type
+};
+
+using InputOutputDefMetaMap = InlinedHashMap<std::string_view, InputOutputDefMetaData>;
+
 class InferenceSession {
-  struct InputOutputDefMetaData {
-    InputOutputDefMetaData(const NodeArg* node_arg0, MLDataType ml_data_type0, TensorShape&& tensor_shape0)
-        : node_arg(node_arg0), ml_data_type(ml_data_type0), tensor_shape(std::move(tensor_shape0)) {
-    }
-
-    InputOutputDefMetaData(const NodeArg* node_arg0, MLDataType ml_data_type0)
-        : node_arg(node_arg0), ml_data_type(ml_data_type0) {
-    }
-
-    gsl::not_null<const NodeArg*> node_arg;
-    MLDataType ml_data_type;
-    std::optional<TensorShape> tensor_shape;  // not applicable if the input is non-tensor type
-  };
-
-  using InputOutputDefMetaMap = InlinedHashMap<std::string_view, InputOutputDefMetaData>;
   static std::map<uint32_t, InferenceSession*> active_sessions_;
 #ifdef _WIN32
   static std::mutex active_sessions_mutex_;  // Protects access to active_sessions_
@@ -228,6 +230,10 @@ class InferenceSession {
 #endif  // !defined(ORT_MINIMAL_BUILD)
 
   virtual ~InferenceSession();
+
+#ifdef _WIN32
+  static void LogAllSessions();
+#endif
 
   /**
    * Register an execution provider. If you've one to register, call this before invoking Initialize().
@@ -541,7 +547,8 @@ class InferenceSession {
   const DataTransferManager& GetDataTransferManager() const;
 
   /*
-   * Get the GetExternalDataLoaderManager associated with this session
+   * Get the ExternalDataLoaderManager associated with this session.
+   * Registered loaders are available only during graph initialization, not during inference.
    */
   const ExternalDataLoaderManager& GetExternalDataLoaderManager() const;
 
@@ -851,20 +858,6 @@ class InferenceSession {
 
   static void TraceSessionOptions(const SessionOptions& session_options, bool captureState, const logging::Logger& logger);
 
-  [[nodiscard]] common::Status CheckShapes(const std::string& input_name, const TensorShape& input_shape,
-                                           const TensorShape& expected_shape, const char* input_output_moniker) const;
-
-  [[nodiscard]] common::Status ValidateInputs(gsl::span<const std::string> feed_names,
-                                              gsl::span<const OrtValue> feeds) const;
-
-  [[nodiscard]] common::Status ValidateOutputs(gsl::span<const std::string> output_names,
-                                               const std::vector<OrtValue>* p_fetches) const;
-
-  [[nodiscard]] common::Status ValidateInputsOutputs(gsl::span<const std::string> feed_fetches_names,
-                                                     gsl::span<const OrtValue> feeds_fetches,
-                                                     const InputOutputDefMetaMap& input_output_meta_map,
-                                                     ArgType arg_type) const;
-
   [[nodiscard]] common::Status WaitForNotification(Notification* p_executor_done, int64_t timeout_in_ms);
 
   template <typename T>
@@ -902,10 +895,6 @@ class InferenceSession {
   // OnSessionInitializationEnd for each EP, and SessionCreationEnd). Shared by the normal initialization path
   // and the compile-only early-return path. Returns status updated with any error from OnSessionInitializationEnd.
   common::Status RecordSessionCreationEndTelemetry(const TimePoint& tp, common::Status status);
-
-#ifdef _WIN32
-  static void LogAllSessions();
-#endif
 
 #if !defined(ORT_MINIMAL_BUILD)
   virtual common::Status AddPredefinedTransformers(
@@ -1012,7 +1001,7 @@ class InferenceSession {
   uint32_t session_id_;                             // the current session's id
 
   struct Telemetry {
-    Telemetry() : time_sent_last_() {}
+    Telemetry();
     uint32_t total_runs_since_last_ = 0;                              // the total number of Run() calls since the last report
     long long total_run_duration_since_last_ = 0;                     // the total duration (us) of Run() calls since the last report
     std::string event_name_;                                          // where the model is loaded from: ["model_loading_uri", "model_loading_proto", "model_loading_istream"]

@@ -36,6 +36,7 @@ Abstract:
     KAI_ASM_GLOBAL(MlasSveErfKernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveErfKernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveErfKernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x910003eb)  // mov	x11, sp
     KAI_ASM_INST(0x0423e3ec)  // cntb	x12, all, mul #4
     KAI_ASM_INST(0x9101018c)  // add	x12, x12, #0x40
@@ -157,6 +158,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveErfKernelImpl)
     KAI_ASM_GLOBAL(MlasSveLogisticKernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveLogisticKernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveLogisticKernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x2518e3e0)  // ptrue	p0.b
     KAI_ASM_INST(0x8540c064)  // ld1rw	{z4.s}, p0/z, [x3]
     KAI_ASM_INST(0x8541c065)  // ld1rw	{z5.s}, p0/z, [x3, #4]
@@ -210,6 +212,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveLogisticKernelImpl)
     KAI_ASM_GLOBAL(MlasSveTanhKernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveTanhKernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveTanhKernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x2518e3e0)  // ptrue	p0.b
     KAI_ASM_INST(0x8540c064)  // ld1rw	{z4.s}, p0/z, [x3]
     KAI_ASM_INST(0x8541c065)  // ld1rw	{z5.s}, p0/z, [x3, #4]
@@ -258,6 +261,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveTanhKernelImpl)
     KAI_ASM_GLOBAL(MlasSveComputeExpF32KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveComputeExpF32KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveComputeExpF32KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x2518e3e0)  // ptrue	p0.b
     KAI_ASM_INST(0x8540c066)  // ld1rw	{z6.s}, p0/z, [x3]
     KAI_ASM_INST(0x8541c067)  // ld1rw	{z7.s}, p0/z, [x3, #4]
@@ -309,6 +313,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveComputeExpF32KernelImpl)
     KAI_ASM_GLOBAL(MlasSveComputeSumExpF32KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveComputeSumExpF32KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveComputeSumExpF32KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x2518e3e0)  // ptrue	p0.b
     KAI_ASM_INST(0x854ec0b1)  // ld1rw	{z17.s}, p0/z, [x5, #56]
     KAI_ASM_INST(0x8546c0b2)  // ld1rw	{z18.s}, p0/z, [x5, #24]
@@ -377,6 +382,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveComputeSumExpF32KernelImpl)
     KAI_ASM_GLOBAL(MlasSveReduceMaximumF32KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveReduceMaximumF32KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveReduceMaximumF32KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x0420e3e2)  // cntb	x2
     KAI_ASM_INST(0x05242000)  // mov	z0.s, s0
     KAI_ASM_INST(0xeb02003f)  // cmp	x1, x2
@@ -420,6 +426,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveReduceMaximumF32KernelImpl)
     KAI_ASM_GLOBAL(MlasSveReduceMinimumMaximumF32KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveReduceMinimumMaximumF32KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveReduceMinimumMaximumF32KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x0420e3e5)  // cntb	x5
     KAI_ASM_INST(0xeb05007f)  // cmp	x3, x5
     KAI_ASM_INST(0x54000663)  // b.cc	d4 <MlasSveReduceMinimumMaximumF32KernelImpl+0xd4>
@@ -483,6 +490,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveReduceMinimumMaximumF32KernelImpl)
     KAI_ASM_GLOBAL(MlasSveComputeSoftmaxOutputF32KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveComputeSoftmaxOutputF32KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveComputeSoftmaxOutputF32KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x2518e3e0)  // ptrue	p0.b
     KAI_ASM_INST(0x8540c041)  // ld1rw	{z1.s}, p0/z, [x2]
     KAI_ASM_INST(0xb4000161)  // cbz	x1, 34 <MlasSveComputeSoftmaxOutputF32KernelImpl+0x34>
@@ -503,6 +511,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveComputeSoftmaxOutputF32KernelImpl)
     KAI_ASM_GLOBAL(MlasSveComputeLogSoftmaxOutputF32KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveComputeLogSoftmaxOutputF32KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveComputeLogSoftmaxOutputF32KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0x2518e3e0)  // ptrue	p0.b
     KAI_ASM_INST(0x8540c061)  // ld1rw	{z1.s}, p0/z, [x3]
     KAI_ASM_INST(0x8541c062)  // ld1rw	{z2.s}, p0/z, [x3, #4]
@@ -524,6 +533,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveComputeLogSoftmaxOutputF32KernelImpl)
     KAI_ASM_GLOBAL(MlasSveTanhFP16KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveTanhFP16KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveTanhFP16KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0xb4000502)  // cbz	x2, a0 <MlasSveTanhFP16KernelImpl+0xa0>
     KAI_ASM_INST(0x4f078730)  // movi	v16.8h, #0xf9
     KAI_ASM_INST(0x12879ee4)  // mov	w4, #0xffffc308
@@ -571,7 +581,8 @@ KAI_ASM_FUNCTION_LABEL(MlasSveTanhFP16KernelImpl)
     KAI_ASM_GLOBAL(MlasSveErfFP16KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveErfFP16KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveErfFP16KernelImpl)
-    KAI_ASM_INST(0xb4000b22)  // cbz	x2, 164 <MlasSveErfFP16KernelImpl+0x164>
+    KAI_ASM_BTI_C
+    KAI_ASM_INST(0xb4000b62)  // cbz	x2, 16c <MlasSveErfFP16KernelImpl+0x16c>
     KAI_ASM_INST(0x5286a7e6)  // mov	w6, #0x353f
     KAI_ASM_INST(0x52868045)  // mov	w5, #0x3402
     KAI_ASM_INST(0x056038d7)  // mov	z23.h, w6
@@ -596,69 +607,71 @@ KAI_ASM_FUNCTION_LABEL(MlasSveErfFP16KernelImpl)
     KAI_ASM_INST(0x056038a6)  // mov	z6.h, w5
     KAI_ASM_INST(0x5287ab46)  // mov	w6, #0x3d5a
     KAI_ASM_INST(0x5286ef25)  // mov	w5, #0x3779
+    KAI_ASM_INST(0x6dbf27e8)  // stp	d8, d9, [sp, #-16]!
     KAI_ASM_INST(0x056038c5)  // mov	z5.h, w6
     KAI_ASM_INST(0x056038a4)  // mov	z4.h, w5
     KAI_ASM_INST(0x2579de19)  // fmov	z25.h, #-1.000000000000000000e+00
     KAI_ASM_INST(0x2579ce03)  // fmov	z3.h, #1.000000000000000000e+00
     KAI_ASM_INST(0x2579c202)  // fmov	z2.h, #4.000000000000000000e+00
     KAI_ASM_INST(0x2579c318)  // fmov	z24.h, #6.000000000000000000e+00
-    KAI_ASM_INST(0xfc1f0fe8)  // str	d8, [sp, #-16]!
     KAI_ASM_INST(0x25621c60)  // whilelo	p0.h, x3, x2
-    KAI_ASM_INST(0xa4a34000)  // ld1h	{z0.h}, p0/z, [x0, x3, lsl #1]
-    KAI_ASM_INST(0x0420bc1e)  // movprfx	z30, z0
-    KAI_ASM_INST(0x045ca01e)  // fabs	z30.h, p0/m, z0.h
-    KAI_ASM_INST(0x65512001)  // fcmlt	p1.h, p0/z, z0.h, #0.0
+    KAI_ASM_INST(0xa4a3401a)  // ld1h	{z26.h}, p0/z, [x0, x3, lsl #1]
+    KAI_ASM_INST(0x0420bf5e)  // movprfx	z30, z26
+    KAI_ASM_INST(0x045ca35e)  // fabs	z30.h, p0/m, z26.h
     KAI_ASM_INST(0x0420bfc1)  // movprfx	z1, z30
     KAI_ASM_INST(0x65478041)  // fmin	z1.h, p0/m, z1.h, z2.h
-    KAI_ASM_INST(0x0420bc7d)  // movprfx	z29, z3
-    KAI_ASM_INST(0x656102fd)  // fmla	z29.h, p0/m, z23.h, z1.h
-    KAI_ASM_INST(0x654e33a0)  // frecpe	z0.h, z29.h
-    KAI_ASM_INST(0x65401ba8)  // frecps	z8.h, z29.h, z0.h
+    KAI_ASM_INST(0x0420bc7f)  // movprfx	z31, z3
+    KAI_ASM_INST(0x656102ff)  // fmla	z31.h, p0/m, z23.h, z1.h
+    KAI_ASM_INST(0x654e33e0)  // frecpe	z0.h, z31.h
+    KAI_ASM_INST(0x65401be8)  // frecps	z8.h, z31.h, z0.h
     KAI_ASM_INST(0x65428100)  // fmul	z0.h, p0/m, z0.h, z8.h
-    KAI_ASM_INST(0x65401bbd)  // frecps	z29.h, z29.h, z0.h
-    KAI_ASM_INST(0x65428021)  // fmul	z1.h, p0/m, z1.h, z1.h
-    KAI_ASM_INST(0x654283a0)  // fmul	z0.h, p0/m, z0.h, z29.h
-    KAI_ASM_INST(0x65478301)  // fmin	z1.h, p0/m, z1.h, z24.h
-    KAI_ASM_INST(0x0420bc1d)  // movprfx	z29, z0
-    KAI_ASM_INST(0x6542801d)  // fmul	z29.h, p0/m, z29.h, z0.h
-    KAI_ASM_INST(0x0420bc3b)  // movprfx	z27, z1
-    KAI_ASM_INST(0x6542803b)  // fmul	z27.h, p0/m, z27.h, z1.h
-    KAI_ASM_INST(0x0420bec8)  // movprfx	z8, z22
-    KAI_ASM_INST(0x65428008)  // fmul	z8.h, p0/m, z8.h, z0.h
-    KAI_ASM_INST(0x657d02a8)  // fmla	z8.h, p0/m, z21.h, z29.h
-    KAI_ASM_INST(0x0420bc7a)  // movprfx	z26, z3
-    KAI_ASM_INST(0x0551779a)  // mov	z26.h, p1/m, #-17408
-    KAI_ASM_INST(0x0420bfbf)  // movprfx	z31, z29
+    KAI_ASM_INST(0x65401bff)  // frecps	z31.h, z31.h, z0.h
+    KAI_ASM_INST(0x654283e0)  // fmul	z0.h, p0/m, z0.h, z31.h
+    KAI_ASM_INST(0x0420bc1f)  // movprfx	z31, z0
     KAI_ASM_INST(0x6542801f)  // fmul	z31.h, p0/m, z31.h, z0.h
-    KAI_ASM_INST(0x0420be1c)  // movprfx	z28, z16
-    KAI_ASM_INST(0x6561023c)  // fmla	z28.h, p0/m, z17.h, z1.h
-    KAI_ASM_INST(0x0420bffd)  // movprfx	z29, z31
-    KAI_ASM_INST(0x6542801d)  // fmul	z29.h, p0/m, z29.h, z0.h
-    KAI_ASM_INST(0x657b00fc)  // fmla	z28.h, p0/m, z7.h, z27.h
-    KAI_ASM_INST(0x6568829f)  // fmad	z31.h, p0/m, z20.h, z8.h
-    KAI_ASM_INST(0x654283a0)  // fmul	z0.h, p0/m, z0.h, z29.h
+    KAI_ASM_INST(0x65512341)  // fcmlt	p1.h, p0/z, z26.h, #0.0
+    KAI_ASM_INST(0x0420bfe8)  // movprfx	z8, z31
+    KAI_ASM_INST(0x65428008)  // fmul	z8.h, p0/m, z8.h, z0.h
+    KAI_ASM_INST(0x0420bec9)  // movprfx	z9, z22
+    KAI_ASM_INST(0x65428009)  // fmul	z9.h, p0/m, z9.h, z0.h
+    KAI_ASM_INST(0x65428021)  // fmul	z1.h, p0/m, z1.h, z1.h
+    KAI_ASM_INST(0x657f02a9)  // fmla	z9.h, p0/m, z21.h, z31.h
+    KAI_ASM_INST(0x65478301)  // fmin	z1.h, p0/m, z1.h, z24.h
+    KAI_ASM_INST(0x0420bd1f)  // movprfx	z31, z8
+    KAI_ASM_INST(0x6542801f)  // fmul	z31.h, p0/m, z31.h, z0.h
+    KAI_ASM_INST(0x0420bc3c)  // movprfx	z28, z1
+    KAI_ASM_INST(0x6542803c)  // fmul	z28.h, p0/m, z28.h, z1.h
+    KAI_ASM_INST(0x65698288)  // fmad	z8.h, p0/m, z20.h, z9.h
+    KAI_ASM_INST(0x0420bc7b)  // movprfx	z27, z3
+    KAI_ASM_INST(0x0551779b)  // mov	z27.h, p1/m, #-17408
+    KAI_ASM_INST(0x0420be1d)  // movprfx	z29, z16
+    KAI_ASM_INST(0x6561023d)  // fmla	z29.h, p0/m, z17.h, z1.h
+    KAI_ASM_INST(0x654283e0)  // fmul	z0.h, p0/m, z0.h, z31.h
+    KAI_ASM_INST(0x657c00fd)  // fmla	z29.h, p0/m, z7.h, z28.h
+    KAI_ASM_INST(0x6568827f)  // fmad	z31.h, p0/m, z19.h, z8.h
     KAI_ASM_INST(0x656580c1)  // fmad	z1.h, p0/m, z6.h, z5.h
-    KAI_ASM_INST(0x657f827d)  // fmad	z29.h, p0/m, z19.h, z31.h
-    KAI_ASM_INST(0x657b0081)  // fmla	z1.h, p0/m, z4.h, z27.h
-    KAI_ASM_INST(0x657d8240)  // fmad	z0.h, p0/m, z18.h, z29.h
-    KAI_ASM_INST(0x654e303b)  // frecpe	z27.h, z1.h
-    KAI_ASM_INST(0x655e4051)  // fcmgt	p1.h, p0/z, z2.h, z30.h
-    KAI_ASM_INST(0x655b1828)  // frecps	z8.h, z1.h, z27.h
-    KAI_ASM_INST(0x6542811b)  // fmul	z27.h, p0/m, z27.h, z8.h
-    KAI_ASM_INST(0x655b1821)  // frecps	z1.h, z1.h, z27.h
-    KAI_ASM_INST(0x6542803b)  // fmul	z27.h, p0/m, z27.h, z1.h
-    KAI_ASM_INST(0x6542837c)  // fmul	z28.h, p0/m, z28.h, z27.h
-    KAI_ASM_INST(0x65428380)  // fmul	z0.h, p0/m, z0.h, z28.h
+    KAI_ASM_INST(0x657f8240)  // fmad	z0.h, p0/m, z18.h, z31.h
+    KAI_ASM_INST(0x657c0081)  // fmla	z1.h, p0/m, z4.h, z28.h
+    KAI_ASM_INST(0x655e4052)  // fcmgt	p2.h, p0/z, z2.h, z30.h
+    KAI_ASM_INST(0x654e303c)  // frecpe	z28.h, z1.h
+    KAI_ASM_INST(0x655a6341)  // fcmeq	p1.h, p0/z, z26.h, z26.h
+    KAI_ASM_INST(0x655c1828)  // frecps	z8.h, z1.h, z28.h
+    KAI_ASM_INST(0x6542811c)  // fmul	z28.h, p0/m, z28.h, z8.h
+    KAI_ASM_INST(0x655c1821)  // frecps	z1.h, z1.h, z28.h
+    KAI_ASM_INST(0x6542803c)  // fmul	z28.h, p0/m, z28.h, z1.h
+    KAI_ASM_INST(0x6542839d)  // fmul	z29.h, p0/m, z29.h, z28.h
+    KAI_ASM_INST(0x654283a0)  // fmul	z0.h, p0/m, z0.h, z29.h
     KAI_ASM_INST(0x655b8020)  // fsubr	z0.h, p0/m, z0.h, #1.0
-    KAI_ASM_INST(0x65428340)  // fmul	z0.h, p0/m, z0.h, z26.h
+    KAI_ASM_INST(0x65428360)  // fmul	z0.h, p0/m, z0.h, z27.h
     KAI_ASM_INST(0x655f8020)  // fmin	z0.h, p0/m, z0.h, #1.0
     KAI_ASM_INST(0x65468320)  // fmax	z0.h, p0/m, z0.h, z25.h
+    KAI_ASM_INST(0x057bc800)  // sel	z0.h, p2, z0.h, z27.h
     KAI_ASM_INST(0x057ac400)  // sel	z0.h, p1, z0.h, z26.h
     KAI_ASM_INST(0xe4a34020)  // st1h	{z0.h}, p0, [x1, x3, lsl #1]
     KAI_ASM_INST(0x8b040063)  // add	x3, x3, x4
     KAI_ASM_INST(0xeb03005f)  // cmp	x2, x3
-    KAI_ASM_INST(0x54fff948)  // b.hi	80 <MlasSveErfFP16KernelImpl+0x80>
-    KAI_ASM_INST(0xfc4107e8)  // ldr	d8, [sp], #16
+    KAI_ASM_INST(0x54fff908)  // b.hi	80 <MlasSveErfFP16KernelImpl+0x80>
+    KAI_ASM_INST(0x6cc127e8)  // ldp	d8, d9, [sp], #16
     KAI_ASM_INST(0xd65f03c0)  // ret
     KAI_ASM_INST(0xd65f03c0)  // ret
     KAI_ASM_FUNCTION_END(MlasSveErfFP16KernelImpl)
@@ -667,6 +680,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveErfFP16KernelImpl)
     KAI_ASM_GLOBAL(MlasSveGeluTanhArgFP16KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveGeluTanhArgFP16KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveGeluTanhArgFP16KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0xb40002c2)  // cbz	x2, 58 <MlasSveGeluTanhArgFP16KernelImpl+0x58>
     KAI_ASM_INST(0xd2800003)  // mov	x3, #0x0
     KAI_ASM_INST(0x0460e3e6)  // cnth	x6
@@ -696,6 +710,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveGeluTanhArgFP16KernelImpl)
     KAI_ASM_GLOBAL(MlasSveGeluScaleFP16KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveGeluScaleFP16KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveGeluScaleFP16KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0xb40001a2)  // cbz	x2, 34 <MlasSveGeluScaleFP16KernelImpl+0x34>
     KAI_ASM_INST(0xd2800003)  // mov	x3, #0x0
     KAI_ASM_INST(0x0460e3e5)  // cnth	x5
@@ -716,6 +731,7 @@ KAI_ASM_FUNCTION_LABEL(MlasSveGeluScaleFP16KernelImpl)
     KAI_ASM_GLOBAL(MlasSveGeluCombineFP16KernelImpl)
     KAI_ASM_FUNCTION_TYPE(MlasSveGeluCombineFP16KernelImpl)
 KAI_ASM_FUNCTION_LABEL(MlasSveGeluCombineFP16KernelImpl)
+    KAI_ASM_BTI_C
     KAI_ASM_INST(0xb4000203)  // cbz	x3, 40 <MlasSveGeluCombineFP16KernelImpl+0x40>
     KAI_ASM_INST(0xd2800004)  // mov	x4, #0x0
     KAI_ASM_INST(0x0460e3e5)  // cnth	x5
@@ -723,11 +739,11 @@ KAI_ASM_FUNCTION_LABEL(MlasSveGeluCombineFP16KernelImpl)
     KAI_ASM_INST(0x2579cc02)  // fmov	z2.h, #5.000000000000000000e-01
     KAI_ASM_INST(0xd503201f)  // nop
     KAI_ASM_INST(0x25631c80)  // whilelo	p0.h, x4, x3
-    KAI_ASM_INST(0xa4a44000)  // ld1h	{z0.h}, p0/z, [x0, x4, lsl #1]
-    KAI_ASM_INST(0xa4a44021)  // ld1h	{z1.h}, p0/z, [x1, x4, lsl #1]
-    KAI_ASM_INST(0x65408061)  // fadd	z1.h, p0/m, z1.h, z3.h
-    KAI_ASM_INST(0x65428020)  // fmul	z0.h, p0/m, z0.h, z1.h
+    KAI_ASM_INST(0xa4a44001)  // ld1h	{z1.h}, p0/z, [x0, x4, lsl #1]
+    KAI_ASM_INST(0xa4a44020)  // ld1h	{z0.h}, p0/z, [x1, x4, lsl #1]
+    KAI_ASM_INST(0x65408060)  // fadd	z0.h, p0/m, z0.h, z3.h
     KAI_ASM_INST(0x65428040)  // fmul	z0.h, p0/m, z0.h, z2.h
+    KAI_ASM_INST(0x65428020)  // fmul	z0.h, p0/m, z0.h, z1.h
     KAI_ASM_INST(0xe4a44040)  // st1h	{z0.h}, p0, [x2, x4, lsl #1]
     KAI_ASM_INST(0x8b050084)  // add	x4, x4, x5
     KAI_ASM_INST(0xeb04007f)  // cmp	x3, x4

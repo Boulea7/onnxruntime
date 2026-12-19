@@ -17,27 +17,32 @@
 // Helper templates
 
 namespace wgsl_detail {
-template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
+template <typename T>
 std::string pass_as_string(T&& v) {
-  return std::to_string(std::forward<T>(v));
+  if constexpr (std::is_integral_v<std::remove_reference_t<T>>) {
+    return std::to_string(std::forward<T>(v));
+  } else {
+    return std::string(std::forward<T>(v));
+  }
 }
 template <typename...>
 std::string_view pass_as_string(std::string_view sv) {
   return sv;
 }
-template <typename T>
-std::string pass_as_string(T&& v) {
-  return std::forward<T>(v);
-}
 }  // namespace wgsl_detail
 
-#include "wgsl_template_gen/string_table.h"  // fd21a84e13681c97e246eabaf5ca83c6687ba9da332980cda8aa246eee7390fe
+#include "wgsl_template_gen/string_table.h"  // 0f57eb1ead8fbf153a0b8204d3b69f5c9ef8521dc9ea098ecc92b9f6b1616b52
 
 // Include template implementations
 
-#include "wgsl_template_gen/generated/nn/im2col_matmul.h"  // 2c4e959f73738f0507ad0df24eee5cc62c674bb45409f3e8eee738af6573bb48
-#include "wgsl_template_gen/generated/tensor/oihw_to_ohwi.h"  // ce8ad040ed278e6db07d7eefd7920831c05ee5ac8828f080fa0ecf67e53eb737
-#include "wgsl_template_gen/generated/tensor/pad.h"  // 6b454a17c508a7ef0b1df42c549a304719779242d6a76f63e9a3f5eceb19cb78
+#include "wgsl_template_gen/generated/math/matmul_gemv.h"  // 512f5afa8421c4630912b0d87d46061d43e1b3226fbbc6c993241b285adf2fc7
+#include "wgsl_template_gen/generated/math/subgroup_matrix_gemm_8x16x16.h"  // 4251accac15bcce4e64a1ec7582de07ee5626d6cfe05527a9187586ade097870
+#include "wgsl_template_gen/generated/math/subgroup_matrix_matmul.h"  // 5dcff381d5a7d9f19cad40b104960a96aeaee33f2495ea855156f0e5038d3f71
+#include "wgsl_template_gen/generated/nn/conv_transpose3d.h"  // 5c0d5a5048e20c6042d8df2a969b7c52e4a50ea469f84db8b50dc0fa7a191abd
+#include "wgsl_template_gen/generated/nn/im2col_matmul.h"  // 38e5b457fc323dcb7d5d2d0583d765ac72e2fad58d847b567c0e9a1f4f5aebe8
+#include "wgsl_template_gen/generated/nn/subgroup_matrix_conv_8x16x16.h"  // 73151020174e1ef70d5d0a0d6e54e7b2ab29f505a01fce60f87ef191338294ff
+#include "wgsl_template_gen/generated/tensor/oihw_to_ohwi.h"  // 7667ce49abd737a2b0516eb25dd1778c5ab170cd72302e52bcfdd9dee1e1cb1b
+#include "wgsl_template_gen/generated/tensor/pad.h"  // cda1f8d23131eaf02172bb8864a9ffa8fb95d8bd1c342edc82ec503586bbe580
 
 #pragma pop_macro("MainFunctionStart")
 #pragma pop_macro("MainFunctionEnd")

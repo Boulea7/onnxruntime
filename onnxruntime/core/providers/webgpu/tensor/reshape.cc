@@ -2,18 +2,31 @@
 // Licensed under the MIT License.
 
 #include "core/providers/webgpu/tensor/reshape.h"
+#include "core/framework/int4.h"
 #include "core/providers/webgpu/webgpu_execution_provider.h"
 #include "core/providers/webgpu/webgpu_supported_types.h"
 
 namespace onnxruntime {
 namespace webgpu {
 
-template <int StartVersion, int EndVersion>
-KernelCreateInfo CreateReshapeVersionedKernelInfo(bool enable_int64) {
-  // Reshape is a pure copy/view op. Enabling int64 and uint8 are safe because element values
-  // are never interpreted or used in shader arithmetic.
+namespace {
+
+// Reshape is a pure copy/view op. Enabling int64, uint8 and the 4-bit types is safe because element
+// values are never interpreted or used in shader arithmetic. The schema allows int4/uint4 from opset 21.
+std::vector<MLDataType> GetReshapeTypeConstraints(int since_version, bool enable_int64) {
   std::vector<MLDataType> type_constraints = GetOpTypeConstraints(enable_int64, true);
   type_constraints.push_back(DataTypeImpl::GetTensorType<uint8_t>());
+  if (since_version >= 21) {
+    type_constraints.push_back(DataTypeImpl::GetTensorType<Int4x2>());
+    type_constraints.push_back(DataTypeImpl::GetTensorType<UInt4x2>());
+  }
+  return type_constraints;
+}
+
+}  // namespace
+
+KernelCreateInfo CreateReshapeVersionedKernelInfo(int start_version, int end_version, bool enable_int64) {
+  std::vector<MLDataType> type_constraints = GetReshapeTypeConstraints(start_version, enable_int64);
 
   KernelCreatePtrFn kernel_create_fn = [](FuncManager&, const OpKernelInfo& info, std::unique_ptr<OpKernel>& out) -> Status {
     out = std::make_unique<Reshape>(info);
@@ -24,7 +37,7 @@ KernelCreateInfo CreateReshapeVersionedKernelInfo(bool enable_int64) {
       KernelDefBuilder()
           .SetName("Reshape")
           .SetDomain(kOnnxDomain)
-          .SinceVersion(StartVersion, EndVersion)
+          .SinceVersion(start_version, end_version)
           .Provider(kWebGpuExecutionProvider)
           .TypeConstraint("T", std::move(type_constraints))
           .TypeConstraint("shape", DataTypeImpl::GetTensorType<int64_t>())
@@ -34,12 +47,8 @@ KernelCreateInfo CreateReshapeVersionedKernelInfo(bool enable_int64) {
       kernel_create_fn};
 }
 
-template <int SinceVersion>
-KernelCreateInfo CreateReshapeKernelInfo(bool enable_int64) {
-  // Reshape is a pure copy/view op. Enabling int64 and uint8 are safe because element values
-  // are never interpreted or used in shader arithmetic.
-  std::vector<MLDataType> type_constraints = GetOpTypeConstraints(enable_int64, true);
-  type_constraints.push_back(DataTypeImpl::GetTensorType<uint8_t>());
+KernelCreateInfo CreateReshapeKernelInfo(int since_version, bool enable_int64) {
+  std::vector<MLDataType> type_constraints = GetReshapeTypeConstraints(since_version, enable_int64);
 
   KernelCreatePtrFn kernel_create_fn = [](FuncManager&, const OpKernelInfo& info, std::unique_ptr<OpKernel>& out) -> Status {
     out = std::make_unique<Reshape>(info);
@@ -50,7 +59,7 @@ KernelCreateInfo CreateReshapeKernelInfo(bool enable_int64) {
       KernelDefBuilder()
           .SetName("Reshape")
           .SetDomain(kOnnxDomain)
-          .SinceVersion(SinceVersion)
+          .SinceVersion(since_version)
           .Provider(kWebGpuExecutionProvider)
           .TypeConstraint("T", std::move(type_constraints))
           .TypeConstraint("shape", DataTypeImpl::GetTensorType<int64_t>())
@@ -59,15 +68,6 @@ KernelCreateInfo CreateReshapeKernelInfo(bool enable_int64) {
           .Build(),
       kernel_create_fn};
 }
-
-// Explicit template instantiations
-template KernelCreateInfo CreateReshapeVersionedKernelInfo<5, 12>(bool);
-template KernelCreateInfo CreateReshapeVersionedKernelInfo<13, 13>(bool);
-template KernelCreateInfo CreateReshapeVersionedKernelInfo<14, 18>(bool);
-template KernelCreateInfo CreateReshapeVersionedKernelInfo<19, 20>(bool);
-template KernelCreateInfo CreateReshapeVersionedKernelInfo<21, 22>(bool);
-template KernelCreateInfo CreateReshapeVersionedKernelInfo<23, 24>(bool);
-template KernelCreateInfo CreateReshapeKernelInfo<25>(bool);
 
 }  // namespace webgpu
 }  // namespace onnxruntime

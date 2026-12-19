@@ -1,5 +1,5 @@
 //
-// SPDX-FileCopyrightText: Copyright 2025 Arm Limited and/or its affiliates <open-source-office@arm.com>
+// SPDX-FileCopyrightText: Copyright 2025-2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 //
 // SPDX-License-Identifier: MIT
 //
@@ -68,9 +68,16 @@ inline const bool UseSME2 = MLAS_CPUIDINFO::GetCPUIDInfo().HasArm_SME2();
 inline const bool UseSME = MLAS_CPUIDINFO::GetCPUIDInfo().HasArm_SME();
 inline const std::string_view vendor_name = MLAS_CPUIDINFO::GetCPUIDInfo().GetCPUVendor();
 
+bool
+MLASCALL
+DepthwiseConvKleidiAISupported(
+    const MLAS_CONV_PARAMETERS* Parameters
+    );
+
 // Selects the convolution route for Arm® KleidiAI™
 enum class ConvRoute {
     NoKleidiAi,    // decline the conv, caller runs unchanged
+    Depthwise,     // handle the whole conv via SME2 depthwise kernel
     IGemm,         // handle the whole conv via SME IGEMM kernel
     SGemmFallback, // decline IGEMM, but still route the per-segment SGEMM slices through MlasGemm
                    // so that the Arm® KleidiAI™ SGEMM backend override can pick them up
@@ -127,6 +134,12 @@ inline ConvRouteSelection SelectConvRoute(const MLAS_CONV_PARAMETERS* Parameters
         (Parameters->Padding[0] != Parameters->Padding[2]) ||
         (Parameters->Padding[0] != Parameters->Padding[3])) {
         return ConvRouteSelection{};
+    }
+
+    if (Parameters->InputChannels == 1 && Parameters->FilterCount == 1) {
+        return DepthwiseConvKleidiAISupported(Parameters)
+            ? ConvRouteSelection{ConvRoute::Depthwise, Parameters->KernelShape[0], Parameters->KernelShape[1]}
+            : ConvRouteSelection{};
     }
 
     size_t effective_kernel_h;
@@ -254,7 +267,7 @@ MlasGemmBatch(
     MLAS_THREADPOOL* ThreadPool
     );
 
-#if defined(__aarch64__) && defined(__linux__)
+#if defined(MLAS_SBGEMM_AVAILABLE)
 size_t
 MLASCALL
 MlasSBGemmPackBSize(
@@ -319,6 +332,83 @@ MlasDynamicQGemmBatch(
     );
 
 bool
+    MLASCALL
+    MlasQNBitGemmIsSupported(
+        size_t K,
+        size_t BlkBitWidth,
+        size_t BlkLen,
+        bool HasZeroPoint,
+        MLAS_QNBIT_GEMM_COMPUTE_TYPE ComputeType,
+        const MLAS_BACKEND_KERNEL_SELECTOR_CONFIG* BackendKernelSelectorConfig
+    );
+
+size_t
+    MLASCALL
+    MlasQNBitGemmPackQuantBDataSize(
+        size_t N,
+        size_t K,
+        size_t BlkBitWidth,
+        size_t BlkLen,
+        bool HasZeroPoint,
+        MLAS_QNBIT_GEMM_COMPUTE_TYPE ComputeType,
+        const MLAS_BACKEND_KERNEL_SELECTOR_CONFIG* BackendKernelSelectorConfig
+    );
+
+void
+    MLASCALL
+    MlasQNBitGemmPackQuantBData(
+        size_t N,
+        size_t K,
+        size_t BlkBitWidth,
+        size_t BlkLen,
+        MLAS_QNBIT_GEMM_COMPUTE_TYPE ComputeType,
+        const void* QuantBData,
+        void* PackedQuantBData,
+        const void* QuantBScale,
+        bool HasZeroPoint,
+        const void* QuantBZeroPoint,
+        MLAS_THREADPOOL* ThreadPool,
+        const MLAS_BACKEND_KERNEL_SELECTOR_CONFIG* BackendKernelSelectorConfig
+    );
+
+size_t
+    MLASCALL
+    MlasQNBitGemmBatchWorkspaceSize(
+        size_t M,
+        size_t N,
+        size_t K,
+        size_t BatchN,
+        size_t BlkBitWidth,
+        size_t BlkLen,
+        bool HasZeroPoint,
+        MLAS_QNBIT_GEMM_COMPUTE_TYPE ComputeType,
+        const MLAS_BACKEND_KERNEL_SELECTOR_CONFIG* BackendKernelSelectorConfig
+    );
+
+void
+    MLASCALL
+    MlasQNBitGemmBatch(
+        size_t M,
+        size_t N,
+        size_t K,
+        size_t BatchN,
+        size_t BlkBitWidth,
+        size_t BlkLen,
+        MLAS_QNBIT_GEMM_COMPUTE_TYPE ComputeType,
+        const MLAS_QNBIT_GEMM_DATA_PARAMS<float>* DataParams,
+        void* Workspace,
+        MLAS_THREADPOOL* ThreadPool,
+        const MLAS_BACKEND_KERNEL_SELECTOR_CONFIG* BackendKernelSelectorConfig
+    );
+
+#if defined(MLAS_ENABLE_TEST_HOOKS) && defined(USE_KLEIDIAI)
+const char*
+GetKleidiAIQ4GemmKernelNameForTesting();
+const char*
+GetKleidiAIQ4GemvKernelNameForTesting();
+#endif
+
+bool
 MLASCALL
 MlasConvPrepare(MLAS_CONV_PARAMETERS* Parameters,
                 size_t Dimensions,
@@ -348,6 +438,49 @@ MlasConv(
     float* WorkingBuffer,
     float* Output,
     MLAS_THREADPOOL* ThreadPool
+    );
+
+bool
+MLASCALL
+DepthwiseConvKleidiAI(
+    size_t batches,
+    size_t in_height,
+    size_t in_width,
+    size_t channels,
+    size_t filter_height,
+    size_t filter_width,
+    size_t pad_top,
+    size_t pad_left,
+    size_t pad_bottom,
+    size_t pad_right,
+    bool channels_last,
+    const float* feature_map,
+    const float* weights,
+    const float* bias,
+    const void* packed_weights,
+    float* out,
+    float clamp_min,
+    float clamp_max,
+    MLAS_THREADPOOL* thread_pool
+    );
+
+size_t
+MLASCALL
+MlasDepthwiseConvPackWeightsAndBiasSize(
+    size_t channels,
+    size_t filter_height,
+    size_t filter_width
+    );
+
+void
+MLASCALL
+MlasDepthwiseConvPackWeightsAndBias(
+    size_t channels,
+    size_t filter_height,
+    size_t filter_width,
+    const float* weights,
+    const float* bias,
+    void* packed_weights
     );
 
 size_t
@@ -425,6 +558,11 @@ MlasHalfGemmKleidiAIPackB(
     size_t ldb,
     void* PackedB
     );
+
+#if defined(MLAS_ENABLE_TEST_HOOKS) && defined(USE_KLEIDIAI)
+const char* GetKleidiAIHalfGemmKernelNameForTesting();
+size_t GetKleidiAISve2p1HalfGemmNStepForTesting();
+#endif
 
 bool
 MLASCALL

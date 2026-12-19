@@ -18,7 +18,7 @@ parameters:
    - RelWithDebInfo
    - MinSizeRel
 
-- name: docker_base_image
+- name: docker_base_image_family
   type: string
 
 - name: cuda_version
@@ -27,6 +27,11 @@ parameters:
   values:
    - 12.8
    - 13.0
+
+- name: cmake_cuda_archs
+  type: string
+  default: ''
+  displayName: 'CMAKE_CUDA_ARCHITECTURES. Empty means the build script default.'
 
 - name: python_version
   type: string
@@ -94,9 +99,7 @@ stages:
         ${{ else }}:
           value: ''
     steps:
-      - checkout: self
-        clean: true
-        submodules: recursive
+      - template: ../templates/jobs/checkout-and-git-redirect.yml
 
       - template: ../templates/set-nightly-build-option-variable-step.yml
 
@@ -108,9 +111,12 @@ stages:
         parameters:
           Dockerfile: tools/ci_build/github/linux/docker/inference/${{ parameters.arch }}/python/cuda/Dockerfile
           Context: tools/ci_build/github/linux/docker/inference/${{ parameters.arch }}/python/cuda
-          DockerBuildArgs: "--build-arg BASEIMAGE=${{ parameters.docker_base_image }} --build-arg TRT_VERSION=${{ variables.trt_version }} --build-arg TRT_DOWNLOAD_URL=${{ variables.trt_download_url }} --build-arg BUILD_UID=$( id -u )"
+          BaseImageFamily: ${{ parameters.docker_base_image_family }}
+          DockerBuildArgs: "--build-arg TRT_VERSION=${{ variables.trt_version }} --build-arg TRT_DOWNLOAD_URL=${{ variables.trt_download_url }} --build-arg BUILD_UID=$( id -u )"
           Repository: onnxruntimecuda${{ replace(parameters.cuda_version, '.', '') }}xtrt86build${{ parameters.arch }}
 
+
+      - template: ../templates/setup-vcpkg-cache.yml
 
       - task: Bash@3
         displayName: 'Build Python Wheel - ${{ parameters.python_version }}'
@@ -122,6 +128,7 @@ stages:
             -d "GPU"
             -c ${{ parameters.cmake_build_type }}
             -p "${{ parameters.docker_python_exe_path }}"
+            -a "${{ parameters.cmake_cuda_archs }}"
             $(extra_build_args)
         env:
           CUDA_VERSION: ${{ parameters.cuda_version }}

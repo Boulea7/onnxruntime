@@ -18,10 +18,10 @@ namespace {
 CostCheckResult PostLayoutTransformCostCheck(const api::GraphRef& graph, const api::NodeRef& node,
                                              const std::vector<int64_t>& perm,
                                              const std::unordered_set<std::string>& outputs_leading_to_transpose) {
-  // we aggressively push the layout transpose nodes.
-  // Exception: pushing through a Concat can result in Transpose nodes being added to multiple other inputs which
-  // can potentially be worse for performance. Use the cost check in that case.
-  if (node.OpType() != "Concat" &&
+  // Use the default cost check for Concat and WebGPU Resize. Pushing a transpose through an upsampling
+  // Resize can move it onto a larger tensor if it cannot cancel with a downstream transpose.
+  const bool webgpu_resize = node.GetExecutionProviderType() == kWebGpuExecutionProvider && node.IsOp("Resize");
+  if (node.OpType() != "Concat" && !webgpu_resize &&
       (perm == ChannelFirstToLastPerm(perm.size()) || perm == ChannelLastToFirstPerm(perm.size()))) {
     return CostCheckResult::kPushTranspose;
   }
@@ -138,10 +138,7 @@ Status TransformLayoutForEP(Graph& graph, bool& modified, const IExecutionProvid
       // Convert to channels last
       size_t rank = *input_rank;
 
-      bool has_channel_last_attr = node->GetAttributeInt("channels_last").has_value() ? true : false;
-      if (has_channel_last_attr) {
-        node->SetAttributeInt("channels_last", 1);
-      }
+      bool has_channel_last_attr = node->GetAttributeInt("channels_last").has_value();
 
       auto input_perm = onnx_transpose_optimization::ChannelFirstToLastPerm(rank);
       auto output_perm = onnx_transpose_optimization::ChannelLastToFirstPerm(rank);
@@ -174,9 +171,17 @@ Status TransformLayoutForEP(Graph& graph, bool& modified, const IExecutionProvid
             input_perms.push_back(nullptr);
           }
         }
-        WrapTransposesAroundNode(*api_graph, *node, input_perms, {&output_perm});
+        if (!WrapTransposesAroundNode(*api_graph, *node, input_perms, {&output_perm})) {
+          continue;
+        }
       } else {
-        WrapTransposesAroundNode(*api_graph, *node, {&input_perm}, {&output_perm});
+        if (!WrapTransposesAroundNode(*api_graph, *node, {&input_perm}, {&output_perm})) {
+          continue;
+        }
+      }
+
+      if (has_channel_last_attr) {
+        node->SetAttributeInt("channels_last", 1);
       }
 
       SwapNodeOpTypeAndDomain(*api_graph, *node, op_type, kMSInternalNHWCDomain);
@@ -216,13 +221,21 @@ bool IsSupportedOpset(const Graph& graph) {
           onnx_version->second <= kMaxSupportedOpset);
 }
 
-void WrapTransposesAroundNode(api::GraphRef& graph, api::NodeRef& node,
+bool WrapTransposesAroundNode(api::GraphRef& graph, api::NodeRef& node,
                               const std::vector<const std::vector<int64_t>*>& input_perms,
                               const std::vector<const std::vector<int64_t>*>& output_perms) {
   for (size_t i = 0; i < input_perms.size(); ++i) {
     const std::vector<int64_t>* input_perm = input_perms[i];
-    if (input_perm != nullptr) {
-      TransposeInput(graph, node, i, *input_perm, InvertPerm(*input_perm));
+    if (input_perm != nullptr && !CanTransposeInput(graph, node, i, InvertPerm(*input_perm))) {
+      return false;
+    }
+  }
+
+  for (size_t i = 0; i < input_perms.size(); ++i) {
+    const std::vector<int64_t>* input_perm = input_perms[i];
+    if (input_perm != nullptr &&
+        !TransposeInput(graph, node, i, *input_perm, InvertPerm(*input_perm))) {
+      return false;
     }
   }
   for (size_t i = 0; i < output_perms.size(); ++i) {
@@ -231,6 +244,8 @@ void WrapTransposesAroundNode(api::GraphRef& graph, api::NodeRef& node,
       TransposeOutput(graph, node, i, *output_perm, InvertPerm(*output_perm));
     }
   }
+
+  return true;
 }
 }  // namespace layout_transformation
 }  // namespace onnxruntime

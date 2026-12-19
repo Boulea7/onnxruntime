@@ -17,6 +17,9 @@ JSEP is in maintenance mode: **bug fixes and security fixes only.**
 | New operator | The native WebGPU EP — `onnxruntime/core/providers/webgpu/` or `onnxruntime/contrib_ops/webgpu/` |
 | New feature, or performance work | The native WebGPU EP |
 
+For a correctness or security fix to a JSEP WebGPU kernel, check the corresponding native WebGPU EP implementation
+and include the equivalent fix and regression coverage when the same defect applies.
+
 Note that [`js/web/docs/webgpu-operators.md`](../js/web/docs/webgpu-operators.md) lists **JSEP** operators despite
 its name, so it cannot be used to check what the native WebGPU EP already covers.
 
@@ -46,8 +49,9 @@ backend key in JavaScript. Which one runs is a *build-time* choice, not a runtim
 
 ## The replacement: native WebGPU EP
 
-`onnxruntime-web/webgpu` and `onnxruntime-web/jspi` are built against the native WebGPU EP **today**. No code
-changes and no pending work are required to use them:
+`onnxruntime-web/webgpu` is built against the native WebGPU EP **today** (automatically using JSPI when supported and
+falling back to Asyncify otherwise; `onnxruntime-web/jspi` is deprecated and kept as a strict JSPI-only compatibility
+entry point). No code changes and no pending work are required to use it:
 
 ```js
 import * as ort from 'onnxruntime-web/webgpu';
@@ -65,8 +69,8 @@ Useful when triaging a bug report, since both are called "WebGPU":
 |---|---|---|
 | `onnxruntime-web` (default) | JSEP | `ort-wasm-simd-threaded.jsep.wasm` |
 | `onnxruntime-web/all` | JSEP | `ort-wasm-simd-threaded.jsep.wasm` |
-| `onnxruntime-web/webgpu` | native WebGPU EP | `ort-wasm-simd-threaded.asyncify.wasm` |
-| `onnxruntime-web/jspi` | native WebGPU EP | `ort-wasm-simd-threaded.jspi.wasm` |
+| `onnxruntime-web/webgpu` | native WebGPU EP | `ort-wasm-simd-threaded.jspi.wasm` (auto) / `ort-wasm-simd-threaded.asyncify.wasm` (fallback) |
+| `onnxruntime-web/jspi` *(deprecated)* | native WebGPU EP | `ort-wasm-simd-threaded.jspi.wasm` |
 
 The `.jsep` infix in the WASM filename is the reliable signal. A report that does not identify the import or the
 artifact is ambiguous and should be clarified before triage.

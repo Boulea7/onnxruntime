@@ -1,11 +1,17 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include "core/framework/session_options.h"
 #include "core/platform/env_var_utils.h"
 #include "gtest/gtest.h"
 #include "test/common/tensor_op_test_utils.h"
 #include "test/common/cuda_op_test_utils.h"
 #include "test/providers/provider_test_utils.h"
+#include "test/util/include/default_providers.h"
 #include "test/util/include/scoped_env_vars.h"
 #include "test/contrib_ops/attention_op_test_helper.h"
 
@@ -588,6 +594,81 @@ TEST(MultiHeadAttentionTest, CacheIndirectionBeamIndexOutOfRange) {
              {}, nullptr, &execution_providers);
 }
 
+#if USE_MEMORY_EFFICIENT_ATTENTION
+static void RunCudaMask1DKeySeqLenStartSanitizationTest(const std::vector<int32_t>& mask_data,
+                                                        int64_t batch_size = 1) {
+  if (!HasCudaEnvironment(0)) {
+    GTEST_SKIP() << "CUDA execution provider not available";
+  }
+
+  constexpr int64_t sequence_length = 256;
+  constexpr int64_t hidden_size = 32;
+
+  ScopedEnvironmentVariables scoped_env_vars{
+      EnvVarMap{
+          {onnxruntime::contrib::attention::kDisableFlashAttention, "1"},
+          {onnxruntime::contrib::attention::kEnableCudnnFlashAttention, "0"},
+          {onnxruntime::contrib::attention::kDisableTrtFlashAttention, "1"},
+          {onnxruntime::contrib::attention::kDisableFusedSelfAttention, "1"},
+          {onnxruntime::contrib::attention::kDisableFusedCrossAttention, "1"},
+          {onnxruntime::contrib::attention::kDisableMemoryEfficientAttention, "0"}}};
+
+  OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("num_heads", 1);
+
+  tester.AddInput<float>("query", {batch_size, sequence_length, hidden_size},
+                         std::vector<float>(static_cast<size_t>(batch_size * sequence_length * hidden_size), 0.1f));
+  tester.AddInput<float>("key", {batch_size, sequence_length, hidden_size},
+                         std::vector<float>(static_cast<size_t>(batch_size * sequence_length * hidden_size), 0.2f));
+  std::vector<float> value_data(static_cast<size_t>(batch_size * sequence_length * hidden_size));
+  for (int64_t batch = 0; batch < batch_size; ++batch) {
+    const float value = 0.3f + static_cast<float>(batch) * 0.4f;
+    const size_t batch_elements = static_cast<size_t>(sequence_length * hidden_size);
+    std::fill_n(value_data.begin() + batch * batch_elements, batch_elements, value);
+  }
+  tester.AddInput<float>("value", {batch_size, sequence_length, hidden_size},
+                         value_data);
+  tester.AddOptionalInputEdge<float>();
+  tester.AddInput<int32_t>("key_padding_mask", {3 * batch_size + 2}, mask_data);
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<int32_t>();
+  tester.AddOptionalInputEdge<int32_t>();
+
+  // Every row within a batch is identical, while batches differ. Correctly bounded
+  // attention therefore reproduces the input value rows and exposes cross-batch reads.
+  tester.AddOutput<float>("output", {batch_size, sequence_length, hidden_size},
+                          value_data);
+  tester.AddOptionalOutputEdge<float>();
+  tester.AddOptionalOutputEdge<float>();
+  tester.AddOptionalOutputEdge<float>();
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+  execution_providers.push_back(DefaultCudaExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
+}
+
+TEST(MultiHeadAttentionTest, CudaMask1DKeySeqLenStartSanitizesOversizedOffsets) {
+  RunCudaMask1DKeySeqLenStartSanitizationTest({256, 0, 0x40000000, 0, 0x40000000});
+}
+
+TEST(MultiHeadAttentionTest, CudaMask1DKeySeqLenStartSanitizesRequiredBoundaries) {
+  RunCudaMask1DKeySeqLenStartSanitizationTest({256, 1, 255, 1, 255});
+}
+
+TEST(MultiHeadAttentionTest, CudaMask1DKeySeqLenStartBoundsKeyLengthPerBatch) {
+  RunCudaMask1DKeySeqLenStartSanitizationTest(
+      {512, 256, 0, 256, 512, 0, 256, 512}, 2);
+}
+
+TEST(MultiHeadAttentionTest, CudaMask1DKeySeqLenStartSanitizesNegativeAndDescendingOffsets) {
+  RunCudaMask1DKeySeqLenStartSanitizationTest(
+      {256, 256, 256, -1, 512, 256, 128, 512}, 2);
+}
+
+#endif
+
 TEST(MultiHeadAttentionTest, CacheIndirectionBatchBeamNotDivisibleByNumBeams) {
   // num_beams = 2 does not evenly divide batch_beam_size = 3.
   // cache_indirection dim 0 is a valid-looking 1 (= 3 / 2 with truncating division),
@@ -617,6 +698,160 @@ TEST(MultiHeadAttentionTest, CacheIndirectionBatchBeamNotDivisibleByNumBeams) {
              {}, nullptr, &execution_providers);
 }
 
+TEST(MultiHeadAttentionTest, CpuSharedCacheInitializerOnlyUsesPastSequenceLength) {
+  struct TestCase {
+    int32_t past_sequence_length;
+    int64_t max_sequence_length;
+    std::vector<float> past_key;
+    std::vector<float> past_value;
+    std::vector<float> present_key;
+    std::vector<float> present_value;
+    std::vector<float> output;
+  };
+
+  const std::vector<TestCase> test_cases{
+      {0, 2, {-1.0f, -1.0f}, {-1.0f, -1.0f}, {2.0f, 3.0f}, {20.0f, 30.0f}, {25.0f, 25.0f}},
+      {1, 3, {10.0f, -1.0f, -1.0f}, {100.0f, -1.0f, -1.0f}, {10.0f, 2.0f, 3.0f}, {100.0f, 20.0f, 30.0f}, {50.0f, 50.0f}},
+  };
+
+  for (const auto& test_case : test_cases) {
+    SCOPED_TRACE(test_case.past_sequence_length);
+    OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+    tester.AddAttribute<int64_t>("num_heads", 1);
+
+    tester.AddInput<float>("query", {1, 2, 1}, {0.0f, 0.0f}, true);
+    tester.AddInput<float>("key", {1, 2, 1}, {2.0f, 3.0f}, true);
+    tester.AddInput<float>("value", {1, 2, 1}, {20.0f, 30.0f}, true);
+    tester.AddOptionalInputEdge<float>();
+    tester.AddOptionalInputEdge<int32_t>();
+    tester.AddOptionalInputEdge<float>();
+    tester.AddInput<float>("past_key", {1, 1, test_case.max_sequence_length, 1}, test_case.past_key, true);
+    tester.AddInput<float>("past_value", {1, 1, test_case.max_sequence_length, 1}, test_case.past_value, true);
+    tester.AddInput<int32_t>("past_sequence_length", {1}, {test_case.past_sequence_length}, true);
+
+    tester.AddOutput<float>("output", {1, 2, 1}, test_case.output);
+    tester.AddOutput<float>("present_key", {1, 1, test_case.max_sequence_length, 1}, test_case.present_key);
+    tester.AddOutput<float>("present_value", {1, 1, test_case.max_sequence_length, 1}, test_case.present_value);
+
+    std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+    execution_providers.push_back(DefaultCpuExecutionProvider());
+    tester.Run(OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
+  }
+}
+
+TEST(MultiHeadAttentionTest, CpuSharedCacheCopiesEachHeadFromCorrectInputStride) {
+  constexpr int batch_size = 1;
+  constexpr int sequence_length = 2;
+  constexpr int num_heads = 2;
+  constexpr int head_size = 1;
+  constexpr int hidden_size = num_heads * head_size;
+  constexpr int past_sequence_length = 1;
+  constexpr int max_sequence_length = 3;
+
+  OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("num_heads", num_heads);
+
+  tester.AddInput<float>("query", {batch_size, sequence_length, hidden_size},
+                         std::vector<float>(batch_size * sequence_length * hidden_size, 0.0f), true);
+  tester.AddInput<float>("key", {batch_size, sequence_length, hidden_size},
+                         {2.0f, 20.0f, 3.0f, 30.0f}, true);
+  tester.AddInput<float>("value", {batch_size, sequence_length, hidden_size},
+                         {20.0f, 200.0f, 30.0f, 300.0f}, true);
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<int32_t>();
+  tester.AddOptionalInputEdge<float>();
+  tester.AddInput<float>("past_key", {batch_size, num_heads, max_sequence_length, head_size},
+                         {10.0f, -1.0f, -1.0f, 100.0f, -1.0f, -1.0f}, true);
+  tester.AddInput<float>("past_value", {batch_size, num_heads, max_sequence_length, head_size},
+                         {100.0f, -1.0f, -1.0f, 1000.0f, -1.0f, -1.0f}, true);
+  tester.AddInput<int32_t>("past_sequence_length", {1}, {past_sequence_length}, true);
+
+  tester.AddOutput<float>("output", {batch_size, sequence_length, hidden_size},
+                          {50.0f, 500.0f, 50.0f, 500.0f});
+  tester.AddOutput<float>("present_key", {batch_size, num_heads, max_sequence_length, head_size},
+                          {10.0f, 2.0f, 3.0f, 100.0f, 20.0f, 30.0f});
+  tester.AddOutput<float>("present_value", {batch_size, num_heads, max_sequence_length, head_size},
+                          {100.0f, 20.0f, 30.0f, 1000.0f, 200.0f, 300.0f});
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+  execution_providers.push_back(DefaultCpuExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
+}
+
+TEST(MultiHeadAttentionTest, SharedCacheRejectsDistinctValueHeadSize) {
+  OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("num_heads", 1);
+
+  tester.AddInput<float>("query", {1, 2, 2}, std::vector<float>(4, 0.0f), true);
+  tester.AddInput<float>("key", {1, 2, 2}, {2.0f, 3.0f, 4.0f, 5.0f}, true);
+  tester.AddInput<float>("value", {1, 2, 1}, {20.0f, 30.0f}, true);
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<int32_t>();
+  tester.AddOptionalInputEdge<float>();
+  tester.AddInput<float>("past_key", {1, 1, 3, 2}, {10.0f, 11.0f, -1.0f, -1.0f, -1.0f, -1.0f}, true);
+  tester.AddInput<float>("past_value", {1, 1, 3, 1}, {100.0f, -1.0f, -1.0f}, true);
+  tester.AddInput<int32_t>("past_sequence_length", {1}, {1}, true);
+
+  tester.AddOutput<float>("output", {1, 2, 1}, {0.0f, 0.0f});
+  tester.AddOutput<float>("present_key", {1, 1, 3, 2}, std::vector<float>(6));
+  tester.AddOutput<float>("present_value", {1, 1, 3, 1}, std::vector<float>(3));
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+  execution_providers.push_back(DefaultCpuExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectFailure,
+             "Input 'past_value' dimension 3 should be same as head_size",
+             {}, nullptr, &execution_providers);
+}
+
+TEST(MultiHeadAttentionTest, SharedCacheRequiresPresentOutputs) {
+  OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("num_heads", 1);
+
+  tester.AddInput<float>("query", {1, 2, 1}, {0.0f, 0.0f});
+  tester.AddInput<float>("key", {1, 2, 1}, {2.0f, 3.0f});
+  tester.AddInput<float>("value", {1, 2, 1}, {20.0f, 30.0f});
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<int32_t>();
+  tester.AddOptionalInputEdge<float>();
+  tester.AddInput<float>("past_key", {1, 1, 3, 1}, {10.0f, -1.0f, -1.0f});
+  tester.AddInput<float>("past_value", {1, 1, 3, 1}, {100.0f, -1.0f, -1.0f});
+  tester.AddInput<int32_t>("past_sequence_length", {1}, {1});
+
+  tester.AddOutput<float>("output", {1, 2, 1}, {0.0f, 0.0f});
+  tester.AddOptionalOutputEdge<float>();
+  tester.AddOptionalOutputEdge<float>();
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+  execution_providers.push_back(DefaultCpuExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectFailure,
+             "Shared past/present buffer requires both present_key and present_value outputs.",
+             {}, nullptr, &execution_providers);
+}
+
+TEST(MultiHeadAttentionTest, SharedCacheRejectsSequenceBeyondCapacity) {
+  OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("num_heads", 1);
+
+  tester.AddInput<float>("query", {1, 2, 1}, {0.0f, 0.0f});
+  tester.AddInput<float>("key", {1, 2, 1}, {2.0f, 3.0f});
+  tester.AddInput<float>("value", {1, 2, 1}, {20.0f, 30.0f});
+  tester.AddOptionalInputEdge<float>();
+  tester.AddOptionalInputEdge<int32_t>();
+  tester.AddOptionalInputEdge<float>();
+  tester.AddInput<float>("past_key", {1, 1, 3, 1}, {10.0f, 11.0f, -1.0f});
+  tester.AddInput<float>("past_value", {1, 1, 3, 1}, {100.0f, 110.0f, -1.0f});
+  tester.AddInput<int32_t>("past_sequence_length", {1}, {2});
+
+  tester.AddOutput<float>("output", {1, 2, 1}, {0.0f, 0.0f});
+  tester.AddOutput<float>("present_key", {1, 1, 3, 1}, std::vector<float>(3));
+  tester.AddOutput<float>("present_value", {1, 1, 3, 1}, std::vector<float>(3));
+
+  std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+  execution_providers.push_back(DefaultCpuExecutionProvider());
+  tester.Run(OpTester::ExpectResult::kExpectFailure, "must not exceed max_sequence_length",
+             {}, nullptr, &execution_providers);
+}
+
 TEST(MultiHeadAttentionTest, OutputQKWithPaddingMaskAndAttentionBias) {
   OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
   tester.AddAttribute<int64_t>("num_heads", 1);
@@ -637,6 +872,96 @@ TEST(MultiHeadAttentionTest, OutputQKWithPaddingMaskAndAttentionBias) {
   std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
   execution_providers.push_back(DefaultCpuExecutionProvider());
   tester.Run(OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
+}
+
+static void RunCpuAttentionBiasWithQkvTranspose(int batch_size, int num_heads, int head_size, int v_head_size,
+                                                int kv_sequence_length) {
+  constexpr float scale = 0.3f;
+  RandomValueGenerator generator{0};
+
+  for (int sequence_length : {1, 2, 3}) {
+    for (int bias_batch_size : {1, batch_size}) {
+      for (int bias_num_heads : {1, num_heads}) {
+        SCOPED_TRACE(MakeString(sequence_length, ",", bias_batch_size, ",", bias_num_heads));
+        const std::vector<int64_t> query_dims{batch_size, sequence_length, num_heads * head_size};
+        const std::vector<int64_t> key_dims{batch_size, kv_sequence_length, num_heads * head_size};
+        const std::vector<int64_t> value_dims{batch_size, kv_sequence_length, num_heads * v_head_size};
+        const std::vector<int64_t> bias_dims{bias_batch_size, bias_num_heads, sequence_length, kv_sequence_length};
+        const auto query = generator.Uniform<float>(query_dims, -0.5f, 0.5f);
+        const auto key = generator.Uniform<float>(key_dims, -0.5f, 0.5f);
+        const auto value = generator.Uniform<float>(value_dims, -0.5f, 0.5f);
+        const auto attention_bias = generator.Uniform<float>(bias_dims, -0.5f, 0.5f);
+        std::vector<float> expected_output(batch_size * sequence_length * num_heads * v_head_size);
+
+        for (int b = 0; b < batch_size; ++b) {
+          for (int h = 0; h < num_heads; ++h) {
+            for (int s = 0; s < sequence_length; ++s) {
+              std::vector<double> weights(kv_sequence_length);
+              double sum = 0.0;
+              for (int t = 0; t < kv_sequence_length; ++t) {
+                double score = 0.0;
+                for (int d = 0; d < head_size; ++d) {
+                  score += static_cast<double>(query[((b * sequence_length + s) * num_heads + h) * head_size + d]) *
+                           key[((b * kv_sequence_length + t) * num_heads + h) * head_size + d];
+                }
+                const int bias_b = bias_batch_size == 1 ? 0 : b;
+                const int bias_h = bias_num_heads == 1 ? 0 : h;
+                const int bias_offset = ((bias_b * bias_num_heads + bias_h) * sequence_length + s) *
+                                            kv_sequence_length +
+                                        t;
+                weights[t] = std::exp(score * scale + attention_bias[bias_offset]);
+                sum += weights[t];
+              }
+              for (int d = 0; d < v_head_size; ++d) {
+                double result = 0.0;
+                for (int t = 0; t < kv_sequence_length; ++t) {
+                  result += weights[t] / sum * value[((b * kv_sequence_length + t) * num_heads + h) * v_head_size + d];
+                }
+                expected_output[((b * sequence_length + s) * num_heads + h) * v_head_size + d] =
+                    static_cast<float>(result);
+              }
+            }
+          }
+        }
+
+        OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+        tester.AddAttribute<int64_t>("num_heads", num_heads);
+        tester.AddAttribute<float>("scale", scale);
+        tester.AddInput<float>("query", query_dims, query);
+        tester.AddInput<float>("key", key_dims, key);
+        tester.AddInput<float>("value", value_dims, value);
+        tester.AddOptionalInputEdge<float>();
+        tester.AddOptionalInputEdge<int32_t>();
+        tester.AddInput<float>("attention_bias", bias_dims, attention_bias);
+        tester.AddOutput<float>("output", {batch_size, sequence_length, num_heads * v_head_size}, expected_output);
+        tester.SetOutputTolerance(1e-5f, 1e-5f);
+
+        std::vector<std::unique_ptr<IExecutionProvider>> execution_providers;
+        execution_providers.push_back(DefaultCpuExecutionProvider());
+        SessionOptions session_options;
+        session_options.intra_op_param.thread_pool_size = 4;
+        tester.Run(session_options, OpTester::ExpectResult::kExpectSuccess, "", {}, nullptr, &execution_providers);
+      }
+    }
+  }
+}
+
+TEST(MultiHeadAttentionTest, CpuAttentionBiasWithThreadedQkvTranspose) {
+  RunCpuAttentionBiasWithQkvTranspose(2, 3, 32, 5, 129);
+}
+
+TEST(MultiHeadAttentionTest, CpuAttentionBiasWithTinyMlasQkvTranspose) {
+  RunCpuAttentionBiasWithQkvTranspose(32, 8, 1, 1, 2);
+}
+
+TEST(MultiHeadAttentionTest, CpuAttentionBiasWithLargeMlasQkvTranspose) {
+  RunCpuAttentionBiasWithQkvTranspose(2, 8, 1, 1, 4096);
+}
+
+TEST(MultiHeadAttentionTest, CpuAttentionBiasWithMlasQkvTransposeThreshold) {
+  for (int kv_sequence_length : {511, 512}) {
+    RunCpuAttentionBiasWithQkvTranspose(2, 8, 1, 1, kv_sequence_length);
+  }
 }
 
 TEST(MultiHeadAttentionTest, EmptyBatch) {
@@ -848,6 +1173,38 @@ TEST(MultiHeadAttentionTest, SelfAttention_PastPresentBufferShare_UsingDMMHAInsi
   RunMultiHeadAttentionTests(data, DISABLE_CPU | DISABLE_WEBGPU | DISABLE_DML);
 }
 
+TEST(MultiHeadAttentionTest, SelfAttention_PastPresentBufferShare_ConcatKVInPlace) {
+  AttentionTestData data;
+  data.hidden_size = 4;
+  data.v_hidden_size = 4;
+  data.num_heads = 1;
+  data.batch_size = 1;
+  data.sequence_length = 1;
+  data.kv_sequence_length = 1;
+  data.mask_type = AttentionMaskType::MASK_NONE;
+  data.query_data = {1.0f, 0.0f, 0.0f, 0.0f};
+  data.key_data = {0.0f, 1.0f, 0.0f, 0.0f};
+  data.value_data = {5.0f, 6.0f, 7.0f, 8.0f};
+  data.past_key_data = {1.0f, 0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f, 0.0f};
+  data.past_value_data = {1.0f, 2.0f, 3.0f, 4.0f,
+                          0.0f, 0.0f, 0.0f, 0.0f,
+                          0.0f, 0.0f, 0.0f, 0.0f};
+  data.past_seq_len_data = {1};
+  data.max_sequence_length = 3;
+  data.present_key_data = {1.0f, 0.0f, 0.0f, 0.0f,
+                           0.0f, 1.0f, 0.0f, 0.0f,
+                           0.0f, 0.0f, 0.0f, 0.0f};
+  data.present_value_data = {1.0f, 2.0f, 3.0f, 4.0f,
+                             5.0f, 6.0f, 7.0f, 8.0f,
+                             0.0f, 0.0f, 0.0f, 0.0f};
+  data.fp32_output_data = {2.5101626f, 3.5101626f, 4.5101624f, 5.5101624f};
+  data.is_static_kv = false;
+  data.buffer_share = true;
+  RunMultiHeadAttentionTests(data, DISABLE_CPU | DISABLE_WEBGPU | DISABLE_DML);
+}
+
 TEST(MultiHeadAttentionTest, CrossAttention_DiffSequenceLengths_UsingDMMHAInsideMHA) {
   // Whisper decoder cross attention with past_kv used directly as K and V, no mask, and bias
   // Used in decoder-with-past's cross-attention layers
@@ -855,6 +1212,187 @@ TEST(MultiHeadAttentionTest, CrossAttention_DiffSequenceLengths_UsingDMMHAInside
   GetCrossAttention_DiffSequenceLengths_UsingDMMHAInsideMHA(data);
   RunMultiHeadAttentionTests(data, DISABLE_CPU | DISABLE_WEBGPU | DISABLE_DML);
 }
+
+#if defined(USE_WEBGPU)
+namespace {
+std::vector<float> ComputeReferenceAttentionBnshKv(int64_t batch, int64_t num_heads, int64_t q_seq, int64_t kv_seq,
+                                                   int64_t head_size, const std::vector<float>& q_bsnh,
+                                                   const std::vector<float>& k_bnsh, const std::vector<float>& v_bnsh,
+                                                   const std::vector<float>* q_bias,
+                                                   const std::vector<float>* attn_bias,
+                                                   int64_t bias_dim0, int64_t bias_dim1) {
+  const double scale = 1.0 / std::sqrt(static_cast<double>(head_size));
+  const int64_t hidden = num_heads * head_size;
+  std::vector<float> out(static_cast<size_t>(batch * q_seq * hidden), 0.0f);
+  std::vector<double> scores(static_cast<size_t>(kv_seq));
+  for (int64_t b = 0; b < batch; ++b) {
+    for (int64_t h = 0; h < num_heads; ++h) {
+      const int64_t bb = (bias_dim0 == 1) ? 0 : b;
+      const int64_t bh = (bias_dim1 == 1) ? 0 : h;
+      for (int64_t sq = 0; sq < q_seq; ++sq) {
+        double max_score = -std::numeric_limits<double>::infinity();
+        const int64_t q_base = (b * q_seq + sq) * hidden + h * head_size;
+        for (int64_t sk = 0; sk < kv_seq; ++sk) {
+          const int64_t k_base = ((b * num_heads + h) * kv_seq + sk) * head_size;
+          double dot = 0.0;
+          for (int64_t d = 0; d < head_size; ++d) {
+            double qv = static_cast<double>(q_bsnh[static_cast<size_t>(q_base + d)]);
+            if (q_bias != nullptr) {
+              qv += static_cast<double>((*q_bias)[static_cast<size_t>(h * head_size + d)]);
+            }
+            dot += qv * static_cast<double>(k_bnsh[static_cast<size_t>(k_base + d)]);
+          }
+          double s = dot * scale;
+          if (attn_bias != nullptr) {
+            const int64_t ab_idx = ((bb * bias_dim1 + bh) * q_seq + sq) * kv_seq + sk;
+            s += static_cast<double>((*attn_bias)[static_cast<size_t>(ab_idx)]);
+          }
+          scores[static_cast<size_t>(sk)] = s;
+          max_score = std::max(max_score, s);
+        }
+        double denom = 0.0;
+        for (int64_t sk = 0; sk < kv_seq; ++sk) {
+          scores[static_cast<size_t>(sk)] = std::exp(scores[static_cast<size_t>(sk)] - max_score);
+          denom += scores[static_cast<size_t>(sk)];
+        }
+        for (int64_t d = 0; d < head_size; ++d) {
+          double acc = 0.0;
+          for (int64_t sk = 0; sk < kv_seq; ++sk) {
+            const int64_t v_base = ((b * num_heads + h) * kv_seq + sk) * head_size;
+            acc += (scores[static_cast<size_t>(sk)] / denom) *
+                   static_cast<double>(v_bnsh[static_cast<size_t>(v_base + d)]);
+          }
+          out[static_cast<size_t>(q_base + d)] = static_cast<float>(acc);
+        }
+      }
+    }
+  }
+  return out;
+}
+}  // namespace
+
+TEST(MultiHeadAttentionTest, WebGpuFlashAttention_LongContextFp16_TileAccumulation) {
+  auto provider = DefaultWebGpuExecutionProvider();
+  if (!provider) {
+    GTEST_SKIP() << "WebGPU execution provider is not available.";
+  }
+
+  // Long-context FP16 regression with dense 4D BNSH K/V (also exercises zero-copy BNSH K/V aliasing):
+  // Q=K=0, V=1 across 8192 keys must yield ~1.0 (tile-local accumulation from zero gives ~0.997,
+  // whereas seeding acc with the running output rounds away per-key contributions to ~0.506).
+  constexpr int64_t kBatch = 1;
+  constexpr int64_t kNumHeads = 1;
+  constexpr int64_t kQSeq = 64;
+  constexpr int64_t kKvSeq = 8192;
+  constexpr int64_t kHeadSize = 64;
+
+  std::vector<MLFloat16> q(static_cast<size_t>(kBatch * kQSeq * kNumHeads * kHeadSize), MLFloat16(0.0f));
+  std::vector<MLFloat16> k(static_cast<size_t>(kBatch * kNumHeads * kKvSeq * kHeadSize), MLFloat16(0.0f));
+  std::vector<MLFloat16> v(static_cast<size_t>(kBatch * kNumHeads * kKvSeq * kHeadSize), MLFloat16(1.0f));
+  std::vector<MLFloat16> expected(static_cast<size_t>(kBatch * kQSeq * kNumHeads * kHeadSize), MLFloat16(1.0f));
+
+  OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+  tester.AddAttribute<int64_t>("num_heads", kNumHeads);
+  tester.AddInput<MLFloat16>("query", {kBatch, kQSeq, kNumHeads * kHeadSize}, q);
+  tester.AddInput<MLFloat16>("key", {kBatch, kNumHeads, kKvSeq, kHeadSize}, k);
+  tester.AddInput<MLFloat16>("value", {kBatch, kNumHeads, kKvSeq, kHeadSize}, v);
+  tester.AddOutput<MLFloat16>("output", {kBatch, kQSeq, kNumHeads * kHeadSize}, expected);
+  tester.SetOutputAbsErr("output", 1e-2f);
+  tester.ConfigEp(std::move(provider)).RunWithConfig();
+}
+
+TEST(MultiHeadAttentionTest, WebGpuFlashAttention_Fp32DeferredNorm_BiasAndTileBoundary) {
+  // Exercises FP32 deferred-normalization path (defer_shm_norm on NVIDIA) with attention_bias across
+  // the WG=64 (seq_len=64) vs WG=128 (seq_len=65, partial tail tile) boundary.
+  constexpr int64_t kBatch = 2;
+  constexpr int64_t kNumHeads = 4;
+  constexpr int64_t kHeadSize = 64;
+  constexpr int64_t kKvSeq = 73;
+
+  for (const int64_t q_seq : {int64_t{64}, int64_t{65}}) {
+    auto provider = DefaultWebGpuExecutionProvider();
+    if (!provider) {
+      GTEST_SKIP() << "WebGPU execution provider is not available.";
+    }
+    const int64_t hidden = kNumHeads * kHeadSize;
+    std::vector<float> q(static_cast<size_t>(kBatch * q_seq * hidden));
+    std::vector<float> k(static_cast<size_t>(kBatch * kNumHeads * kKvSeq * kHeadSize));
+    std::vector<float> v(static_cast<size_t>(kBatch * kNumHeads * kKvSeq * kHeadSize));
+    std::vector<float> attn_bias(static_cast<size_t>(1 * kNumHeads * q_seq * kKvSeq));
+
+    for (size_t i = 0; i < q.size(); ++i) q[i] = std::sin(static_cast<float>(i) * 0.031f) * 0.7f;
+    for (size_t i = 0; i < k.size(); ++i) k[i] = std::cos(static_cast<float>(i) * 0.023f) * 0.7f;
+    for (size_t i = 0; i < v.size(); ++i) v[i] = std::sin(static_cast<float>(i) * 0.017f + 0.5f);
+    for (size_t i = 0; i < attn_bias.size(); ++i) {
+      attn_bias[i] = (i % 19 == 0) ? -1000.0f : std::cos(static_cast<float>(i) * 0.07f) * 1.5f;
+    }
+
+    const auto expected = ComputeReferenceAttentionBnshKv(kBatch, kNumHeads, q_seq, kKvSeq, kHeadSize,
+                                                          q, k, v, nullptr, &attn_bias, 1, kNumHeads);
+
+    OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+    tester.AddAttribute<int64_t>("num_heads", kNumHeads);
+    tester.AddInput<float>("query", {kBatch, q_seq, hidden}, q);
+    tester.AddInput<float>("key", {kBatch, kNumHeads, kKvSeq, kHeadSize}, k);
+    tester.AddInput<float>("value", {kBatch, kNumHeads, kKvSeq, kHeadSize}, v);
+    tester.AddOptionalInputEdge<float>();    // bias
+    tester.AddOptionalInputEdge<int32_t>();  // key_padding_mask
+    tester.AddInput<float>("attention_bias", {1, kNumHeads, q_seq, kKvSeq}, attn_bias);
+    tester.AddOutput<float>("output", {kBatch, q_seq, hidden}, expected);
+    tester.SetOutputAbsErr("output", 1e-4f);
+    tester.SetOutputRelErr("output", 1e-4f);
+    tester.ConfigEp(std::move(provider)).RunWithConfig();
+  }
+}
+
+TEST(MultiHeadAttentionTest, WebGpuFlashAttention_AliasBnshKv_FormatsAndPresentOutputs) {
+  // Exercises alias_bnsh_kv on both Q_K_V_BSNH_BNSH_BNSH (no QKV bias) and Q_K_V_BNSH (with Q bias
+  // transposing Q to BNSH while K/V remain BNSH), both without present outputs (zero-copy alias)
+  // and with present_key/present_value outputs (must copy K/V into present outputs).
+  constexpr int64_t kBatch = 2;
+  constexpr int64_t kNumHeads = 4;
+  constexpr int64_t kQSeq = 65;
+  constexpr int64_t kKvSeq = 80;
+  constexpr int64_t kHeadSize = 64;
+  constexpr int64_t kHidden = kNumHeads * kHeadSize;
+
+  std::vector<float> q(static_cast<size_t>(kBatch * kQSeq * kHidden));
+  std::vector<float> k(static_cast<size_t>(kBatch * kNumHeads * kKvSeq * kHeadSize));
+  std::vector<float> v(static_cast<size_t>(kBatch * kNumHeads * kKvSeq * kHeadSize));
+  std::vector<float> bias(static_cast<size_t>(3 * kHidden), 0.0f);
+  for (size_t i = 0; i < q.size(); ++i) q[i] = std::sin(static_cast<float>(i) * 0.029f) * 0.6f;
+  for (size_t i = 0; i < k.size(); ++i) k[i] = std::cos(static_cast<float>(i) * 0.019f) * 0.6f;
+  for (size_t i = 0; i < v.size(); ++i) v[i] = std::sin(static_cast<float>(i) * 0.013f - 0.3f);
+  for (int64_t i = 0; i < kHidden; ++i) bias[static_cast<size_t>(i)] = std::sin(static_cast<float>(i) * 0.11f) * 0.25f;
+
+  for (const bool with_q_bias : {false, true}) {
+    const auto expected = ComputeReferenceAttentionBnshKv(
+        kBatch, kNumHeads, kQSeq, kKvSeq, kHeadSize, q, k, v, with_q_bias ? &bias : nullptr, nullptr, 1, 1);
+    for (const bool with_present_outputs : {false, true}) {
+      auto provider = DefaultWebGpuExecutionProvider();
+      if (!provider) {
+        GTEST_SKIP() << "WebGPU execution provider is not available.";
+      }
+      OpTester tester("MultiHeadAttention", 1, onnxruntime::kMSDomain);
+      tester.AddAttribute<int64_t>("num_heads", kNumHeads);
+      tester.AddInput<float>("query", {kBatch, kQSeq, kHidden}, q);
+      tester.AddInput<float>("key", {kBatch, kNumHeads, kKvSeq, kHeadSize}, k);
+      tester.AddInput<float>("value", {kBatch, kNumHeads, kKvSeq, kHeadSize}, v);
+      if (with_q_bias) {
+        tester.AddInput<float>("bias", {3 * kHidden}, bias);
+      }
+      tester.AddOutput<float>("output", {kBatch, kQSeq, kHidden}, expected);
+      if (with_present_outputs) {
+        tester.AddOutput<float>("present_key", {kBatch, kNumHeads, kKvSeq, kHeadSize}, k);
+        tester.AddOutput<float>("present_value", {kBatch, kNumHeads, kKvSeq, kHeadSize}, v);
+      }
+      tester.SetOutputAbsErr("output", 1e-4f);
+      tester.SetOutputRelErr("output", 1e-4f);
+      tester.ConfigEp(std::move(provider)).RunWithConfig();
+    }
+  }
+}
+#endif
 
 }  // namespace test
 }  // namespace onnxruntime

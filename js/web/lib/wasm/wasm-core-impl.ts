@@ -26,7 +26,7 @@ import {
   tensorDataTypeStringToEnum,
   tensorTypeToTypedArrayConstructor,
 } from './wasm-common';
-import { getInstance } from './wasm-factory';
+import { getInstance, isJspiEnabled } from './wasm-factory';
 import { allocWasmString, checkLastError } from './wasm-utils';
 import { loadFile } from './wasm-utils-load-file';
 
@@ -106,36 +106,43 @@ export const initEp = async (env: Env, epName: string): Promise<void> => {
   getInstance().asyncInit?.();
 
   // perform WebGPU availability check ( either JSEP or WebGPU EP )
-  let webgpuAdapter: GPUAdapter | null = env.webgpu.adapter;
+  let webgpuAdapter: GPUAdapter | null = null;
   if (epName === 'webgpu') {
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       throw new Error('WebGPU is not supported in current environment');
     }
-    if (!webgpuAdapter) {
-      // if adapter is not set, request a new adapter.
-      const powerPreference = env.webgpu.powerPreference;
-      if (powerPreference !== undefined && powerPreference !== 'low-power' && powerPreference !== 'high-performance') {
-        throw new Error(`Invalid powerPreference setting: "${powerPreference}"`);
-      }
-      const forceFallbackAdapter = env.webgpu.forceFallbackAdapter;
-      if (forceFallbackAdapter !== undefined && typeof forceFallbackAdapter !== 'boolean') {
-        throw new Error(`Invalid forceFallbackAdapter setting: "${forceFallbackAdapter}"`);
-      }
-      webgpuAdapter = await navigator.gpu.requestAdapter({ powerPreference, forceFallbackAdapter });
+    if (!BUILD_DEFS.DISABLE_JSEP) {
+      webgpuAdapter = env.webgpu.adapter;
       if (!webgpuAdapter) {
-        throw new Error(
-          'Failed to get GPU adapter. ' +
-            'You may need to enable flag "--enable-unsafe-webgpu" if you are using Chrome.',
-        );
-      }
-    } else {
-      // if adapter is set, validate it.
-      if (
-        typeof webgpuAdapter.limits !== 'object' ||
-        typeof webgpuAdapter.features !== 'object' ||
-        typeof webgpuAdapter.requestDevice !== 'function'
-      ) {
-        throw new Error('Invalid GPU adapter set in `env.webgpu.adapter`. It must be a GPUAdapter object.');
+        // if adapter is not set, request a new adapter.
+        const powerPreference = env.webgpu.powerPreference;
+        if (
+          powerPreference !== undefined &&
+          powerPreference !== 'low-power' &&
+          powerPreference !== 'high-performance'
+        ) {
+          throw new Error(`Invalid powerPreference setting: "${powerPreference}"`);
+        }
+        const forceFallbackAdapter = env.webgpu.forceFallbackAdapter;
+        if (forceFallbackAdapter !== undefined && typeof forceFallbackAdapter !== 'boolean') {
+          throw new Error(`Invalid forceFallbackAdapter setting: "${forceFallbackAdapter}"`);
+        }
+        webgpuAdapter = await navigator.gpu.requestAdapter({ powerPreference, forceFallbackAdapter });
+        if (!webgpuAdapter) {
+          throw new Error(
+            'Failed to get GPU adapter. ' +
+              'You may need to enable flag "--enable-unsafe-webgpu" if you are using Chrome.',
+          );
+        }
+      } else {
+        // if adapter is set, validate it.
+        if (
+          typeof webgpuAdapter.limits !== 'object' ||
+          typeof webgpuAdapter.features !== 'object' ||
+          typeof webgpuAdapter.requestDevice !== 'function'
+        ) {
+          throw new Error('Invalid GPU adapter set in `env.webgpu.adapter`. It must be a GPUAdapter object.');
+        }
       }
     }
   }
@@ -238,6 +245,16 @@ type SessionMetadata = [
 const activeSessions = new Map<number, SessionMetadata>();
 
 /**
+ * Tail of the promise chain serializing session creation.
+ *
+ * `createSession` uses module-wide state during session initialization (e.g., `Module.MountedFiles` via
+ * `mountExternalData`/`unmountExternalData`, `webgpuRegisterDevice`/`webgpuOnCreateSession`, and
+ * `wasm.currentContext`). When JSPI suspends `_OrtCreateSession` on async operations such as Blob external-data reads,
+ * overlapping `createSession` calls would otherwise race on or delete each other's mounted files.
+ */
+let sessionCreationChain: Promise<void> = Promise.resolve();
+
+/**
  * get the input/output count of the session.
  * @param sessionHandle the handle representing the session. should be non-zero.
  * @returns a tuple including 2 numbers, representing the input count and output count.
@@ -326,7 +343,7 @@ export const copyFromExternalBuffer = (model: Uint8Array): [number, number] => {
  * @param options an optional session options object.
  * @returns a 3-elements tuple containing [session handle, input names, output names]
  */
-export const createSession = async (
+const createSessionInternal = async (
   modelData: Uint8Array | SerializableInternalBuffer,
   options?: InferenceSession.SessionOptions,
 ): Promise<SerializableSessionMetadata> => {
@@ -359,7 +376,7 @@ export const createSession = async (
       for (const file of options.externalData) {
         const path = typeof file === 'string' ? file : file.path;
         const data = typeof file === 'string' ? file : file.data;
-        if (BUILD_DEFS.ENABLE_JSPI && data instanceof Blob) {
+        if (isJspiEnabled() && data instanceof Blob) {
           wasm.mountExternalData(path, data);
           continue;
         }
@@ -536,6 +553,32 @@ export const createSession = async (
   }
 };
 
+/**
+ * create an inference session from a model data buffer.
+ *
+ * @param modelData - either a Uint8Array object representing the model data, or a 2-elements tuple containing the
+ *     pointer and size of the model data buffer.
+ * @param options an optional session options object.
+ * @returns a 3-elements tuple containing [session handle, input names, output names]
+ */
+export const createSession = async (
+  modelData: Uint8Array | SerializableInternalBuffer,
+  options?: InferenceSession.SessionOptions,
+): Promise<SerializableSessionMetadata> => {
+  const prevCreate = sessionCreationChain;
+  let releaseCreateLock!: () => void;
+  sessionCreationChain = new Promise<void>((resolve) => {
+    releaseCreateLock = resolve;
+  });
+
+  await prevCreate;
+  try {
+    return await createSessionInternal(modelData, options);
+  } finally {
+    releaseCreateLock();
+  }
+};
+
 export const releaseSession = (sessionId: number): void => {
   const wasm = getInstance();
   const session = activeSessions.get(sessionId);
@@ -565,6 +608,56 @@ export const releaseSession = (sessionId: number): void => {
     checkLastError("Can't release session.");
   }
   activeSessions.delete(sessionId);
+};
+
+// map from LoRA adapter ID to native LoRA adapter handle. The native handle is not used as the ID, because the
+// memory of a released adapter can be reused by a new one.
+const loraAdapters = new Map<number, number>();
+let nextLoraAdapterId = 1;
+// number of runs in progress that use each LoRA adapter. An adapter cannot be released while it is in use.
+const loraAdapterRunCounts = new Map<number, number>();
+
+/**
+ * create a LoRA adapter from a buffer in the LoRA adapter format.
+ *
+ * @param adapterData - the LoRA adapter data.
+ * @returns the LoRA adapter ID
+ */
+export const createLoraAdapter = (adapterData: Uint8Array): number => {
+  const wasm = getInstance();
+  const dataOffset = wasm._malloc(adapterData.byteLength);
+  if (dataOffset === 0) {
+    throw new Error(`Can't create a LoRA adapter. failed to allocate a buffer of size ${adapterData.byteLength}.`);
+  }
+
+  try {
+    wasm.HEAPU8.set(adapterData, dataOffset);
+    const adapterHandle = wasm._OrtCreateLoraAdapter(dataOffset, adapterData.byteLength);
+    if (adapterHandle === 0) {
+      checkLastError("Can't create a LoRA adapter.");
+    }
+    const adapterId = nextLoraAdapterId++;
+    loraAdapters.set(adapterId, adapterHandle);
+    return adapterId;
+  } finally {
+    // the data is copied by ORT, so it can be freed here.
+    wasm._free(dataOffset);
+  }
+};
+
+export const releaseLoraAdapter = (adapterId: number): void => {
+  const wasm = getInstance();
+  const adapterHandle = loraAdapters.get(adapterId);
+  if (adapterHandle === undefined) {
+    throw new Error(`cannot release LoRA adapter. invalid adapter id: ${adapterId}`);
+  }
+  if (loraAdapterRunCounts.has(adapterId)) {
+    throw new Error(`cannot release LoRA adapter. the adapter is used by a run in progress. adapter id: ${adapterId}`);
+  }
+  if (wasm._OrtReleaseLoraAdapter(adapterHandle) !== 0) {
+    checkLastError("Can't release LoRA adapter.");
+  }
+  loraAdapters.delete(adapterId);
 };
 
 export const prepareInputOutputTensor = async (
@@ -707,6 +800,7 @@ export const run = async (
   outputIndices: number[],
   outputTensors: Array<TensorMetadata | null>,
   options: InferenceSession.RunOptions,
+  loraAdapterIds: readonly number[] = [],
 ): Promise<TensorMetadata[]> => {
   const wasm = getInstance();
   const ptrSize = wasm.PTR_SIZE;
@@ -720,6 +814,24 @@ export const run = async (
   const ioBindingState = session[3];
   const enableGraphCapture = session[4];
   const inputOutputBound = session[5];
+
+  const loraAdapterHandles: number[] = [];
+  if (loraAdapterIds.length > 0) {
+    // ORT does not apply active LoRA adapters in RunWithBinding(). Fail instead of silently ignoring them.
+    if (ioBindingState) {
+      throw new Error(
+        'LoRA adapters are not supported for a session that uses IO binding, e.g. when an output is preferred to be ' +
+          'on GPU, or when the WebNN execution provider produces an output.',
+      );
+    }
+    for (const adapterId of loraAdapterIds) {
+      const adapterHandle = loraAdapters.get(adapterId);
+      if (adapterHandle === undefined) {
+        throw new Error(`cannot run inference. invalid LoRA adapter id: ${adapterId}`);
+      }
+      loraAdapterHandles.push(adapterHandle);
+    }
+  }
 
   const inputCount = inputIndices.length;
   const outputCount = outputIndices.length;
@@ -739,7 +851,10 @@ export const run = async (
   const outputNamesOffset = wasm.stackAlloc(outputCount * ptrSize);
 
   try {
-    [runOptionsHandle, runOptionsAllocs] = setRunOptions(options);
+    for (const adapterId of loraAdapterIds) {
+      loraAdapterRunCounts.set(adapterId, (loraAdapterRunCounts.get(adapterId) ?? 0) + 1);
+    }
+    [runOptionsHandle, runOptionsAllocs] = setRunOptions(options, loraAdapterHandles);
 
     TRACE_EVENT_BEGIN('wasm prepareInputOutputTensor');
     // create input tensors
@@ -1102,6 +1217,15 @@ export const run = async (
       wasm._OrtReleaseRunOptions(runOptionsHandle);
     }
     runOptionsAllocs.forEach((p) => wasm._free(p));
+
+    for (const adapterId of loraAdapterIds) {
+      const count = loraAdapterRunCounts.get(adapterId)! - 1;
+      if (count === 0) {
+        loraAdapterRunCounts.delete(adapterId);
+      } else {
+        loraAdapterRunCounts.set(adapterId, count);
+      }
+    }
   }
 };
 

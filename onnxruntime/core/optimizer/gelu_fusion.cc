@@ -8,6 +8,7 @@
 #include "float.h"
 #include <deque>
 #include <numbers>
+#include <string_view>
 
 using namespace ONNX_NAMESPACE;
 using namespace onnxruntime::common;
@@ -25,6 +26,32 @@ static bool IsSupportedDataType(const Node& node) {
   }
   return true;
 }
+
+static bool IsSupportedCpuGeluTargetDataType(const Node& node, std::string_view target_domain) {
+  const auto& provider_type = node.GetExecutionProviderType();
+  // Level 1 runs before partitioning, so an empty provider cannot be treated as CPU.
+  // Keep those graphs eligible for providers such as CUDA that support additional dtypes.
+  if (provider_type != kCpuExecutionProvider) {
+    return true;
+  }
+
+  const auto* input_type = node.InputDefs()[0]->Type();
+  if (input_type == nullptr) {
+    return false;
+  }
+
+  // com.microsoft.Gelu(1) has a CPU kernel only for float. The official ONNX Gelu(20)
+  // CPU kernel also supports float16.
+  if (target_domain == kMSDomain) {
+    return *input_type == "tensor(float)";
+  }
+
+  if (target_domain == kOnnxDomain) {
+    return *input_type == "tensor(float)" || *input_type == "tensor(float16)";
+  }
+
+  return true;
+}
 /*
      This function fuses subgraph like the following into one Gelu node.
      Subgraph pattern 1:
@@ -40,6 +67,13 @@ static bool IsSupportedDataType(const Node& node) {
                    |                                    v
                 [root] --> Div -----> Erf  --> Add --> Mul -->Mul ==>
                           (B=1.4142...)        (1)            (0.5)
+
+      Subgraph pattern 3 (same ops as pattern 2, Mul operand order reversed):
+                   +------------------------------------+
+                   |                                    |
+                   |                                    v
+                [root] --> Div -----> Erf  --> Add --> Mul -->Mul ==>
+                          (B=1.4142...)        (1)     (0.5)
 
        After Fusion:
                 [root]--> Gelu ==>
@@ -75,7 +109,8 @@ Status GeluFusion::ApplyImpl(Graph& graph, bool& modified, int graph_level, cons
     if (!graph_utils::IsSupportedOptypeVersionAndDomain(div, "Div", {7, 13, 14}) ||
         !graph_utils::IsSupportedProvider(div, GetCompatibleExecutionProviders()) ||
         !optimizer_utils::CheckOutputEdges(graph, div, 1) ||
-        !IsSupportedDataType(div)) {
+        !IsSupportedDataType(div) ||
+        !IsSupportedCpuGeluTargetDataType(div, op_domain)) {
       continue;
     }
 
@@ -145,33 +180,65 @@ Status GeluFusion::ApplyImpl(Graph& graph, bool& modified, int graph_level, cons
     } else {
       is_pattern_1 = false;
 
-      // Match subgraph pattern 2
+      // Match subgraph pattern 2 or pattern 3. Both are Add -> Mul -> Mul, where one Mul
+      // multiplies by root and the other by 0.5; they differ only in which comes first.
+      // Multiplication commutes, so both orderings compute the same Gelu value, but this
+      // matcher is structural and needs an explicit branch for each order.
       if (!optimizer_utils::CheckOutputEdges(graph, mul_node, 1)) {
         continue;
       }
 
-      // Another input of Mul node shall be the subgraph input.
+      // Does this first Mul (mul_node) multiply by root directly? That's pattern 2.
+      // Either way, p_second_mul_node ends up as whichever Mul is topologically last —
+      // its output becomes the fused Gelu node's output.
       auto root_index = optimizer_utils::IndexOfNodeInput(mul_node, *div.InputDefs()[0]);
-      if (root_index < 0)
-        continue;
+      Node* p_second_mul_node = nullptr;
+      Node* p_half_mul_node = nullptr;  // whichever Mul multiplies by 0.5 (for the value check below)
 
-      Node& mul2_node = *graph.GetNode(mul_node.OutputNodesBegin()->Index());
-      if (!graph_utils::IsSupportedOptypeVersionAndDomain(mul2_node, "Mul", {7, 13, 14}) ||
-          mul_node.GetExecutionProviderType() != div.GetExecutionProviderType() ||
-          !IsSupportedDataType(mul_node)) {
+      if (root_index >= 0) {
+        // Pattern 2: Add -> Mul(root, ·) -> Mul(0.5, ·). mul_node is the root-multiply
+        // (first); its sole consumer is the 0.5-multiply (second/last).
+        Node& next_mul_node = *graph.GetNode(mul_node.OutputNodesBegin()->Index());
+        if (!graph_utils::IsSupportedOptypeVersionAndDomain(next_mul_node, "Mul", {7, 13, 14}) ||
+            next_mul_node.GetExecutionProviderType() != div.GetExecutionProviderType() ||
+            !IsSupportedDataType(next_mul_node)) {
+          continue;
+        }
+        p_second_mul_node = &next_mul_node;
+        p_half_mul_node = &next_mul_node;
+      } else {
+        // Pattern 3: Add -> Mul(0.5, ·) -> Mul(root, ·). mul_node is the 0.5-multiply
+        // (first); its sole consumer must be the root-multiply (second/last).
+        Node* p_next_mul = graph.GetNode(mul_node.OutputNodesBegin()->Index());
+        if (p_next_mul == nullptr ||
+            !graph_utils::IsSupportedOptypeVersionAndDomain(*p_next_mul, "Mul", {7, 13, 14}) ||
+            p_next_mul->GetExecutionProviderType() != div.GetExecutionProviderType() ||
+            !IsSupportedDataType(*p_next_mul)) {
+          continue;
+        }
+
+        auto root_index_pattern_3 = optimizer_utils::IndexOfNodeInput(*p_next_mul, *div.InputDefs()[0]);
+        if (root_index_pattern_3 < 0)
+          continue;
+
+        p_second_mul_node = p_next_mul;
+        p_half_mul_node = &mul_node;
+      }
+
+      // Check that one input of the 0.5-multiply node is the 0.5f constant (don't assume
+      // which index — its other input is whichever tensor flows in from the other Mul/Add).
+      bool found_half_const = false;
+      for (int idx = 0; idx < 2; ++idx) {
+        if (optimizer_utils::IsInitializerWithExpectedValue(graph, *(p_half_mul_node->InputDefs()[idx]), 0.5f, true)) {
+          found_half_const = true;
+          break;
+        }
+      }
+      if (!found_half_const) {
         continue;
       }
 
-      int mul_const_input_index = 0;
-      if (mul2_node.InputDefs()[0]->Name() == mul_node.MutableOutputDefs()[0]->Name()) {
-        mul_const_input_index = 1;
-      }
-      const auto& mul_const_input_arg = mul2_node.InputDefs()[mul_const_input_index];
-      if (!optimizer_utils::IsInitializerWithExpectedValue(graph, *mul_const_input_arg, 0.5f, true)) {
-        continue;
-      }
-
-      p_mul2_node = &mul2_node;
+      p_mul2_node = p_second_mul_node;
     }
 
     const std::array gelu_input_defs{div.MutableInputDefs()[0]};
